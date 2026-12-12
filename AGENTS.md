@@ -1,12 +1,12 @@
 # Agentes
 
-Este repo graba una llamada de Discord, la transcribe en español y publica el texto. `plan.md` es el contrato del producto. Si un pendiente de ese archivo sigue vacío, pará y preguntale a Mateo. El token del bot queda en el entorno, normalmente `~/.config/transcription/discord.env`. No lo copies al repo.
+Este repo graba una llamada de Discord, la transcribe en español y publica el texto. El token del bot queda en el entorno, normalmente `~/.config/transcription/discord.env`. No lo copies al repo.
 
 ## Piezas
 
 - `src/main.rs` entra al canal de voz General cuando hay alguien, graba, y al vaciarse el canal guarda un wav por hablante y un manifiesto `reunion-<unix>.json`.
-- `transcribe_and_post.py` mira esos manifiestos, corre Whisper small en español y publica en el canal de texto.
-- Las dos partes tienen que usar el mismo `RECORDINGS_DIR`. El bot cae en `recordings`. El script cae en `~/transcription/recordings`.
+- `transcribe` mira esos manifiestos, corre Whisper small en español y publica en el canal de texto.
+- Las dos partes tienen que usar el mismo `RECORDINGS_DIR`. El bot cae en `recordings`. `transcribe` cae en `~/transcription/recordings`.
 
 ## Código
 
@@ -27,7 +27,7 @@ Tipos: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`
 ```text
 feat(bot): guarda un wav por hablante
 
-El vaciado de General escribe el manifiesto que lee el script.
+El vaciado de General escribe el manifiesto que lee transcribe.
 ```
 
 ## Límites del producto

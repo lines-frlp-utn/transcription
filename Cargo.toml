@@ -3,8 +3,21 @@ name = "transcription-bot"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "transcription"
+path = "src/lib.rs"
+
+[features]
+default = ["bot"]
+bot = ["dep:serenity", "dep:songbird", "dep:tokio"]
+transcribe = ["dep:whisper-rs", "dep:reqwest"]
+cuda = ["transcribe", "whisper-rs/cuda"]
+
 [dependencies]
 hound = "3.5"
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache"] }
-songbird = { version = "0.6", default-features = true, features = ["receive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
+serde_json = "1"
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache"], optional = true }
+songbird = { version = "0.6", default-features = true, features = ["receive"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"], optional = true }
+whisper-rs = { version = "0.16", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls-webpki-roots"], optional = true }
