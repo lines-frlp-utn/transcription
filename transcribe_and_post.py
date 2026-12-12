@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Transcribe a wav with Whisper small and post the text to Discord."""
-
 import argparse
 import json
 import os
