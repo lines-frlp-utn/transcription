@@ -1,7 +1,8 @@
 FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS toolchain
 ARG OPUS_VERSION=1.5.2
 ARG OPUS_SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
-RUN apt-get update \
+RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends cmake clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/opus.tar.gz "https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz" \
@@ -33,7 +34,8 @@ ENV CUDAARCHS=${CUDAARCHS} \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:${PATH} \
     LIBRARY_PATH=/usr/local/cuda/lib64/stubs
-RUN apt-get update \
+RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates cmake clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=toolchain /usr/local/rustup /usr/local/rustup
@@ -44,7 +46,8 @@ COPY src ./src
 RUN cargo build --release --locked --bin transcribe --no-default-features --features cuda
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
-RUN apt-get update \
+RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
@@ -74,7 +77,8 @@ ENV LD_LIBRARY_PATH=/usr/local/lib
 ENTRYPOINT ["/usr/local/bin/transcription-bot"]
 
 FROM nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867 AS transcribe-cuda
-RUN apt-get update \
+RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
