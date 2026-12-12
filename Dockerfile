@@ -26,6 +26,23 @@ RUN cargo build --release --locked --bin transcribe --no-default-features --feat
 FROM toolchain AS build-turnero
 RUN cargo build --release --locked --bin turnero --no-default-features --features turnero
 
+FROM nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:520292dbb4f755fd360766059e62956e9379485d9e073bbd2f6e3c20c270ed66 AS build-transcribe-cuda
+ARG CUDAARCHS=86
+ENV CUDAARCHS=${CUDAARCHS} \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH} \
+    LIBRARY_PATH=/usr/local/cuda/lib64/stubs
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates cmake clang libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=toolchain /usr/local/rustup /usr/local/rustup
+COPY --from=toolchain /usr/local/cargo /usr/local/cargo
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked --bin transcribe --no-default-features --features cuda
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
@@ -55,3 +72,20 @@ COPY --from=build-bot /usr/local/lib/libopus.so* /usr/local/lib/
 COPY --from=build-bot /src/target/release/transcription-bot /usr/local/bin/transcription-bot
 ENV LD_LIBRARY_PATH=/usr/local/lib
 ENTRYPOINT ["/usr/local/bin/transcription-bot"]
+
+FROM nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867 AS transcribe-cuda
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /data/recordings /data/posted /cache \
+    && chown -R app:app /data /cache
+ENV RECORDINGS_DIR=/data/recordings \
+    POSTED_DIR=/data/posted \
+    XDG_CACHE_HOME=/cache
+USER app
+COPY --from=build-transcribe-cuda /src/target/release/transcribe /usr/local/bin/transcribe
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
+    CMD find "$POSTED_DIR/.heartbeat" -mmin -1 | grep -q .
+ENTRYPOINT ["/usr/local/bin/transcribe"]
+CMD ["watch"]
