@@ -2,6 +2,7 @@ use std::time::Duration;
 
 pub const DISCORD_ATTEMPTS: u32 = 4;
 pub const MEETING_ATTEMPTS: u32 = 5;
+pub const TURNO_ATTEMPTS: u32 = 6;
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 const FIRST_MEETING_RETRY: Duration = Duration::from_secs(30);
 
@@ -38,6 +39,10 @@ pub fn meeting_backoff(failures: u32) -> Option<Duration> {
         return None;
     }
     Some(FIRST_MEETING_RETRY * (1 << (failures - 1)))
+}
+
+pub fn turno_delay(attempt: u32) -> Option<Duration> {
+    (attempt + 1 < TURNO_ATTEMPTS).then(|| Duration::from_secs(1 << attempt))
 }
 
 pub fn is_fatal(status: u16) -> bool {
@@ -97,5 +102,16 @@ mod tests {
         assert_eq!(meeting_backoff(4), Some(Duration::from_secs(240)));
         assert_eq!(meeting_backoff(MEETING_ATTEMPTS), None);
         assert_eq!(meeting_backoff(0), None);
+    }
+
+    #[test]
+    fn turno_retries_double_and_then_stop() {
+        assert_eq!(turno_delay(0), Some(Duration::from_secs(1)));
+        assert_eq!(turno_delay(1), Some(Duration::from_secs(2)));
+        assert_eq!(
+            turno_delay(TURNO_ATTEMPTS - 2),
+            Some(Duration::from_secs(16))
+        );
+        assert_eq!(turno_delay(TURNO_ATTEMPTS - 1), None);
     }
 }
