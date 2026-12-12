@@ -1,0 +1,10 @@
+[package]
+name = "transcription-bot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hound = "3.5"
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache"] }
+songbird = { version = "0.6", default-features = true, features = ["receive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }

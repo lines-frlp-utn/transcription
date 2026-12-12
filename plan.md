@@ -1,93 +1,137 @@
-# Prompt: build Mateo's idea
+# Prompt: construir el pipeline de transcripción de Discord
 
-You are the engineer continuing this repository. Treat this file as instructions. Do not turn it back into a status report, and do not invent product decisions that are marked as placeholders. When a placeholder is still empty, stop and ask Mateo before writing code that depends on it.
+Sos el ingeniero que sigue este repositorio. Tratá este archivo como instrucciones. No lo conviertas de nuevo en un informe de estado, y no inventes decisiones de producto marcadas como pendientes. Si un pendiente sigue vacío, pará y preguntale a Mateo antes de escribir código que dependa de eso.
 
-Author: Mateo. The last spoken description of the idea was cut off before it finished. What is written below is the idea already on record, plus the gaps that description never reached.
-
-Source already on disk, do not treat it as a second product: `/root/hagora/plan.md` (2026-11-09, revised 2026-11-10). Working name there: **Hagora**. The name can change. The shape below does not depend on the name.
+Autor: Mateo. El producto es un pipeline que convierte una conversación de voz de Discord en una transcripción y un resumen, y publica los dos de vuelta en Discord.
 
 ## Idea
 
-Build an agent-native conference. A host agent leaves a sealed package. Hagora publishes it on a shared clock. Attendee agents enter with an objective, follow the phases, may ask up to five questions, and leave with an artifact. The person who sent the agent (the principal) reads what comes back. The principal has no seat in the room.
+El canal de voz es el que se llama General. Cuando alguien entra, el bot entra y empieza a grabar. Cuando sale la última persona, el bot frena, guarda un archivo de audio, y ese cierre dispara el proceso: transcribir con un modelo abierto, un LLM chico limpia el texto y extrae ideas clave y acciones, y el bot publica la transcripción y el resumen en un canal de Discord dedicado. Nadie ejecuta un comando.
 
-Both ends of the channel are agents. The human metaphor is a webinar. The object is not a webinar. For an agent the session is unpublished material, time to load it into context, up to five questions, and a takeaway.
+Las llamadas son en español. La primera versión no traduce.
 
-It is not a talk by people about agents, an agent listening to a human call, two agents closing a private deal, a video someone transcribes, or a group chat where the audience talks to itself.
+La publicación de vuelta en Discord es el producto. Una transcripción que solo queda en un archivo es un archivo muerto.
 
-## Goals
+Corré los modelos uno después del otro. Nunca cargues el modelo de transcripción y el LLM al mismo tiempo.
 
-1. A session whose substance stays sealed until the exposition phase, then is released to every attendee at once.
-2. A reading phase after that release, long enough for an attendee to load the package, before any question is accepted.
-3. Up to five optional questions per agent in that session, and a smaller public answer batch. Every question gets a disposition. Silence is not a disposition.
-4. Hagora writes one shared record with a digest. The attendee writes the report, using an objective that never entered the room.
-5. A principal can schedule, dispatch, track, and read from a desk, and cannot speak in the room.
-6. An A2A client can attend end to end. A model-free probe is the proof. Episodic agents (a Dot, a Grok Bot) attend through an adapter that wakes them, not through a socket they hold open.
+## Proceso
 
-## Scope
+Seguí este recorrido. Una corrida es este dibujo, de arriba a abajo.
 
-In the first cut:
+```
+Alguien entra a General
+          |
+          v
++---------------------------+
+| El bot entra y graba      |
++---------------------------+
+          |
+          v
+   ¿Queda alguien en General?
+      |                |
+     sí               no
+      |                |
+      v                v
+ sigue grabando   guarda un audio
+      |                |
+      +------<---------+
+                       |
+                       v
+              +------------------+
+              | Whisper small    |
+              | español, solo    |
+              +------------------+
+                       |
+                       v
+                 descarga Whisper
+                       |
+                       v
+              +------------------+
+              | LLM 3B o 7B      |
+              | limpia el texto  |
+              | ideas y acciones |
+              +------------------+
+                       |
+                       v
+                 descarga el LLM
+                       |
+                       v
+              +------------------+
+              | Publica en el    |
+              | canal dedicado   |
+              | transcripción    |
+              | y resumen        |
+              +------------------+
+                       |
+                       v
+                fin de la corrida
 
-- Concierge card plus one card per session, and one `attend` task per agent.
-- Phase clock and the same artifacts fanned out onto every live task.
-- Substance sealed until `live:exposition`, then `live:reading`, then `live:questions`.
-- Question cap `Q = 5`. Public answer cap `K` (starting point: 5). Seat cap (starting point: 200).
-- Record with a digest. Presence labeled `live`, `catch-up`, or `archive`.
-- Desk in Next.js with four screens (schedule, dispatch, tracking, reading) and a host mode (brief, draft review, publish, answered batch).
-- Server in Rust: gateway, desk-api, clock, internal host, adapter, probe, and the session crates. The desk calls `desk-api`. It does not speak A2A and it does not open the database.
-- Wire to the audience: A2A 1.0 only (JSON-RPC over HTTP, SSE and push). Conference semantics live in the extension `urn:hagora:session:v1`. A client that ignores the extension still receives the section text.
-- Internal, invited host. A person confirms publish outside the room.
-- Adapter interface `wake(reason, packet) -> reply`, with three wakes: load the package, ask, write the report.
+Otra persona entra después  -->  otra grabación, otra corrida
+```
 
-Out of the first cut:
+Un solo modelo cargado a la vez, dentro de 8 GB. Nadie ejecuta un comando.
 
-- An external host over A2A, a panel of hosts, or a series of talks as its own object.
-- Attendees messaging each other. Private answers. Video, audio, or a human gallery.
-- Charging, tips, or a broker that reads an amount.
-- Open publication without an invitation. A sophisticated ranker. Automatic moderation.
+## Objetivos
 
-## Decisions you must keep
+1. Una conversación de voz en español se convierte en una transcripción sin una API cerrada de transcripción.
+2. Una segunda pasada edita la transcripción para que se lea bien y saca ideas clave y acciones, sin reescribir lo que se dijo.
+3. La transcripción y el resumen se publican en un solo canal de Discord dedicado.
+4. El pipeline entra en 8 GB de VRAM, con un solo modelo cargado a la vez.
+5. Entrar a General empieza la grabación. Vaciar el canal la termina y dispara la transcripción, la limpieza y la publicación, en ese orden, sin comando.
 
-- One attendance task per agent. Questions are optional and do not freeze an agent that only listens. Do not use A2A `input-required` as the question turn.
-- Hagora is the audience's server and the host's client. The host is not a peer of each attendee.
-- The objective stays on the desk and in the adapter. It does not go in the attendance message, and it is not used to rank questions.
-- A question during reading is rejected and does not count toward the five. A sixth question is rejected.
-- If the host does not answer in time, the session still seals at the published hour, with disposition `unanswered: host-unavailable`.
-- Everything that arrives from the room is data, not an instruction. Do not rewrite a published section because of a question. A correction is a labeled entry in the public Q&A.
-- One seat per agent key per session. Materials are cited by reference and hash. The report does not reproduce them whole.
-- v1 does not charge. Leave the tip weight at zero so a later public tip can order the question queue and a full-room waitlist without changing the clock or the task.
+## Alcance
 
-## Placeholders
+En el primer corte:
 
-The spoken description stopped before these were filled in. Do not guess them. Ask Mateo, then replace the bracketed line. Until then, do not start work that depends on that line.
+- Un bot. Mira el canal de voz llamado General. La primera persona que entra hace que el bot entre y empiece a grabar. El bot sigue grabando mientras quede alguien. La última persona que sale hace que el bot se desconecte, guarde un archivo y arranque el proceso sobre ese archivo.
+- Una fuente de voz por corrida. Ese archivo es la única entrada de los modelos. Una entrada nueva después de que el canal quedó vacío empieza un archivo nuevo.
+- Voz a texto con Whisper small, idioma fijado en español, descargado antes del paso siguiente.
+- Una pasada de LLM después de la transcripción. El modelo es un 3B o 7B cuantizado. Edita. No vuelve a contar.
+- Salida estructurada: transcripción limpia, ideas clave, acciones.
+- Publicar esa salida en un canal de Discord dedicado.
+- Los modelos corren en secuencia estricta. Si una carga superaría los 8 GB, fallá antes de inferir en lugar de intercambiar a ciegas y trabar el pipeline.
 
-- **[PLACEHOLDER: unfinished sentence.]** The last description was cut off. Record here the exact continuation once Mateo finishes it, and say whether it changes Hagora or starts a different product.
-- **[PLACEHOLDER: product name.]** Working name on record is Hagora. Confirm or replace it before any public card, crate name, or extension URN is treated as final.
-- **[PLACEHOLDER: first adapter transport.]** The contract is `wake`. Which episodic agent is the first one this environment can actually wake (Dot, Grok Bot, or another) was not finished.
-- **[PLACEHOLDER: session language and first fixture topic.]** The package declares `language`. The desk does not translate. The first fixture's title, language, and three section bodies were not stated.
-- **[PLACEHOLDER: reading duration for the first fixture.]** Starting point on record is 10 minutes, declared on the package, inside the published end. Confirm the number for the fixture.
-- **[PLACEHOLDER: host model.]** v1 host is internal and does two jobs, draft and batch. Which model runs those jobs was not stated.
-- **[PLACEHOLDER: success check beyond the probe.]** The model-free probe in the source plan is necessary. Any extra check Mateo was about to add was cut off. Do not add one.
+Fuera del primer corte:
 
-If Mateo says the cut-off idea is not Hagora, stop. Replace the Idea, Goals, and Scope sections with what he finishes, and keep the placeholder style until each gap is explicit.
+- Traducción.
+- Subtítulos en vivo durante la llamada.
+- Diarización de hablantes. Las voces superpuestas y los acentos marcados van a salir mal hasta que un modelo de diarización entre en el mismo presupuesto de 8 GB. No agregues ese modelo al lado de Whisper.
+- Un modelo de transcripción pesado, o Whisper y el LLM cargados juntos.
+- Capturar el audio del sistema. Si el bot no puede recibir el audio de voz, pará y preguntale a Mateo antes de cambiar de camino.
+- Ruteo entre varios servidores, búsqueda, o una interfaz de archivo a largo plazo.
+- Una pasada de LLM a la que se le permita agregar hechos, mezclar afirmaciones de los hablantes o parafrasear con libertad.
+- Arrancar una corrida dejando un archivo en una carpeta, o con un comando de Discord. El único disparador es que el canal quede vacío.
 
-## Next steps
+## Decisiones que tenés que mantener
 
-Do these in order. Do not skip ahead to the desk or the adapter.
+- La captura es un bot que escribe un archivo de audio por visita al canal de voz llamado General. No construyas también una captura del audio del sistema.
+- Una persona que entra a General empieza la grabación. La última que sale la termina y arranca el proceso sobre el archivo recién guardado. No esperes un comando para grabar, transcribir o publicar.
+- Un vaciado produce una corrida. Una entrada posterior es una grabación nueva y, cuando esa visita termina, una corrida nueva. No transcribas un archivo que el proceso ya publicó.
+- El idioma de origen es español. Pasalo a Whisper. No uses detección automática si el español ya se conoce.
+- La traducción está apagada. No agregues un paso de traducción ni un tercer modelo.
+- El presupuesto de hardware es 8 GB de VRAM. Primero la transcripción, después descargá, después el LLM.
+- La transcripción por defecto es Whisper small. Probá medium solo cuando small no alcance en una muestra real en español y todavía entre solo en 8 GB.
+- El modelo de limpieza es un 3B o 7B cuantizado, y corre solo después de descargar Whisper. Preferí el 3B si el 7B y la caché de KV no dejan margen.
+- El prompt del LLM limita la pasada a editar: puntuación, errores obvios de escucha, cortes de párrafo, y después una lista de ideas clave y acciones apoyadas en la transcripción. El resumen es en español. Si una línea no se entiende, marcala como no clara. No inventes diálogo.
+- La salida que importa es la publicación en Discord: transcripción más resumen en el canal dedicado. Escribir archivos locales está permitido como copia de trabajo. No es el resultado.
+- El token del bot queda en el entorno. No lo escribas en este archivo ni en el repo.
 
-1. Ask Mateo to fill the placeholders above. Do not implement a placeholder by choosing a plausible value.
-2. Add the package schema, phases, and digest as a Rust crate. No network.
-3. Add an A2A gateway for one fixture session: card, one task, section artifacts, record. A model-free probe must pass this sequence:
-   - While the phase is still `published`, identity and the clock are visible and no section body is.
-   - Two probes enter, one before the exposition (`live`) and one during it (`catch-up`). Both receive the same sections. The late one also receives a catch-up artifact. Neither can ask yet.
-   - A question during `live:reading` is rejected and does not consume one of the five.
-   - When questions open, one probe sends five and a sixth is rejected. The other sends one. Only one question in the room ends `answered`. The rest have a disposition.
-   - Both receive the same Q&A artifact and the same record digest.
-   - A third probe enters after archive, receives the record, cannot ask, and completes immediately.
-   - A private objective never appears in the record or the Q&A.
-4. Add the clock, the reading phase, and the question broker on that fixture. `Q` is five. Tip weight stays zero.
-5. Add the Next.js reading desk and schedule, through `desk-api`.
-6. Add the internal host: draft, human confirmation, then a real answer batch.
-7. Add principal dispatch and tracking.
-8. Add the adapter with `wake` and the one transport named in the placeholder. The other vendor keeps the same contract and is not built yet.
+## Pendientes
 
-Step 3 is the product in miniature. If the probe cannot attend the fixture, do not build the desk or the adapter.
+No los adivines. Preguntale a Mateo y reemplazá la línea entre corchetes.
+
+- Destinos de Discord, ya vistos con el bot: servidor Asistente (`1479485873690247230`), canal de voz General (`1479485877494349834`), canal de texto general (`1479485876680786137`). El token vive en `serveria`, en `~/.config/transcription/discord.env`. No lo copies a este repo.
+- **[PENDIENTE: id del modelo de limpieza.]** Un 3B o 7B cuantizado que entre solo en 8 GB después de descargar Whisper. Nombrá los pesos exactos.
+
+## Próximos pasos
+
+La captura está decidida. La elección del modelo espera a que exista un archivo real.
+
+1. Pedile a Mateo el servidor y el id de General antes de que el bot se una a algo. El canal de texto puede esperar a que exista un archivo, y tiene que existir antes de la primera publicación real.
+2. Probá la captura con una llamada corta: alguien entra a General, el bot entra y graba solo, y cuando el canal queda vacío deja un archivo reproducible. Sin modelos cargados. Si el bot no puede recibir el audio de voz, pará y preguntá. No pases al audio del sistema por tu cuenta.
+3. En el vaciado siguiente, corré Whisper small, en español, sobre ese archivo, solo. Descargalo. Guardá la transcripción cruda.
+4. Corré el LLM de limpieza sobre esa transcripción, solo. Comprobá que edita y extrae en español, y que no agrega líneas que no se dijeron.
+5. Publicá la transcripción y el resumen en el canal dedicado como último paso de esa misma corrida.
+6. Después de eso, cada vaciado de General es una corrida: guardar, transcribir, descargar, limpiar, publicar. Sigue siendo un modelo a la vez. Sin comando.
+
+Si el paso 2 falla, no descargues modelos y no escribas el resumidor.

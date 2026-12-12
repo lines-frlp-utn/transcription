@@ -11,3 +11,5 @@ coverage/
 .next/
 .venv/
 __pycache__/
+/target
+discord.env
