@@ -3,7 +3,7 @@ ARG OPUS_VERSION=1.5.2
 ARG OPUS_SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
 RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
     && apt-get update \
-    && apt-get install -y --no-install-recommends cmake clang libclang-dev \
+    && apt-get install -y --no-install-recommends cmake clang libclang-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/opus.tar.gz "https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz" \
     && echo "${OPUS_SHA256}  /tmp/opus.tar.gz" | sha256sum -c - \
@@ -45,7 +45,7 @@ RUN cargo build --release --locked --bin transcribe --no-default-features --feat
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
+    && apt-get install -y --no-install-recommends ca-certificates libgomp1 libssl3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data/recordings /data/posted /cache \
