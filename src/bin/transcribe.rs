@@ -33,7 +33,7 @@ const POLL: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 const HEARTBEAT: &str = ".heartbeat";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
-const TRAMO_PLAZO: Duration = Duration::from_secs(80);
+const MARGEN_DEL_TURNO: Duration = Duration::from_secs(10);
 const TRAMO_SONDEO: Duration = Duration::from_millis(50);
 const DEVOLUCION_PLAZO: Duration = Duration::from_secs(10);
 const MUESTRAS_POR_SEGUNDO: u32 = 16_000;
@@ -48,12 +48,12 @@ struct Model {
 }
 
 const WHISPER: Model = Model {
-    label: "whisper small",
+    label: "whisper large-v3-turbo",
     env: "WHISPER_MODEL",
-    file: "ggml-small.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
-    size: 487_601_967,
-    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    file: "ggml-large-v3-turbo.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+    size: 1_624_555_275,
+    sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
 };
 
 const VAD: Model = Model {
@@ -442,8 +442,8 @@ fn transcribe_speakers(dir: &Path, manifest: &Manifest) -> Result<Vec<Line>, Fai
             write_wav_16k(&wav.0, &audio[tramo.desde..tramo.hasta])?;
             let inicio = Instant::now();
             let segmentos = {
-                let _turno = turnero.as_ref().map(ClienteTurnero::pedir).transpose()?;
-                correr_tramo(&wav.0, &modelos)?
+                let turno = turnero.as_ref().map(ClienteTurnero::pedir).transpose()?;
+                correr_tramo(&wav.0, &modelos, turno.as_ref().map(|turno| turno.plazo))?
             };
             info!(
                 hablante = name,
@@ -494,7 +494,11 @@ fn write_wav_16k(path: &Path, audio: &[f32]) -> Result<(), Fail> {
     writer.finalize().map_err(fail)
 }
 
-fn correr_tramo(wav: &Path, modelos: &[(&str, PathBuf)]) -> Result<Vec<Segmento>, Fail> {
+fn correr_tramo(
+    wav: &Path,
+    modelos: &[(&str, PathBuf)],
+    plazo: Option<Duration>,
+) -> Result<Vec<Segmento>, Fail> {
     let mut hijo = process::Command::new(env::current_exe()?)
         .arg("tramo")
         .arg(wav)
@@ -508,17 +512,17 @@ fn correr_tramo(wav: &Path, modelos: &[(&str, PathBuf)]) -> Result<Vec<Segmento>
         .take()
         .ok_or_else(|| Fail::Message("el tramo no tiene stdout".into()))?;
     let lector = thread::spawn(move || io::read_to_string(salida));
-    let limite = Instant::now() + TRAMO_PLAZO;
+    let limite = plazo.map(|plazo| (Instant::now() + plazo, plazo));
     let estado = loop {
         if let Some(estado) = hijo.try_wait()? {
             break estado;
         }
-        if Instant::now() >= limite {
+        if let Some((_, plazo)) = limite.filter(|(limite, _)| Instant::now() >= *limite) {
             let _ = hijo.kill();
             let _ = hijo.wait();
             return Err(Fail::Message(format!(
                 "whisper no terminó el tramo en {} s",
-                TRAMO_PLAZO.as_secs()
+                plazo.as_secs()
             )));
         }
         thread::sleep(TRAMO_SONDEO);
@@ -585,6 +589,7 @@ struct ClienteTurnero {
 struct Turno<'a> {
     turnero: &'a ClienteTurnero,
     id: u64,
+    plazo: Duration,
 }
 
 impl ClienteTurnero {
@@ -615,7 +620,16 @@ impl ClienteTurnero {
                         .get("turno")
                         .and_then(Value::as_u64)
                         .ok_or_else(|| Fail::Message("el turnero no devolvió un turno".into()))?;
-                    return Ok(Turno { turnero: self, id });
+                    let vence = body
+                        .get("vence_en_s")
+                        .and_then(Value::as_u64)
+                        .map(Duration::from_secs)
+                        .ok_or_else(|| Fail::Message("el turnero no dijo cuándo vence".into()))?;
+                    return Ok(Turno {
+                        turnero: self,
+                        id,
+                        plazo: vence.saturating_sub(MARGEN_DEL_TURNO),
+                    });
                 }
                 Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
                     format!(

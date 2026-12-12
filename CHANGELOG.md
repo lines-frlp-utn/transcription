@@ -15,6 +15,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y l
 
 ### Cambiado
 
+- `transcribe` usa Whisper large-v3-turbo en lugar de small. El modelo pesa 1,6 GB y se baja la primera vez.
 - El bot escribe cada hablante a disco mientras graba, en lugar de guardar toda la reunión en memoria.
 - Una sola tarea sigue el estado del canal. Una salida y una entrada rápidas ya no pueden dejar al bot afuera con gente adentro.
 - El bot guarda la grabación en curso al recibir SIGTERM y vuelve a entrar si se corta la conexión de voz.
