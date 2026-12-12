@@ -83,3 +83,7 @@ El texto de la reunión no va a los logs: solo se registra cuántos caracteres y
 ## Desarrollo
 
 [`AGENTS.md`](AGENTS.md) tiene las reglas del repo y los comandos que corre el CI. La versión de Rust está fijada en `rust-toolchain.toml`.
+
+## Licencia
+
+MIT. Ver [`LICENSE`](LICENSE).

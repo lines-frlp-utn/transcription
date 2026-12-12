@@ -3,6 +3,8 @@ autobins = false
 name = "transcription-bot"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/lines-frlp-utn/transcription"
 
 [lib]
 name = "transcription"
