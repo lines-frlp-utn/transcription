@@ -23,6 +23,9 @@ RUN cargo build --release --locked --bin transcription-bot
 FROM toolchain AS build-transcribe
 RUN cargo build --release --locked --bin transcribe --no-default-features --features transcribe
 
+FROM toolchain AS build-turnero
+RUN cargo build --release --locked --bin turnero --no-default-features --features turnero
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
@@ -41,6 +44,11 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
     CMD find "$POSTED_DIR/.heartbeat" -mmin -1 | grep -q .
 ENTRYPOINT ["/usr/local/bin/transcribe"]
 CMD ["watch"]
+
+FROM runtime AS turnero
+COPY --from=build-turnero /src/target/release/turnero /usr/local/bin/turnero
+EXPOSE 8007
+ENTRYPOINT ["/usr/local/bin/turnero"]
 
 FROM runtime AS bot
 COPY --from=build-bot /usr/local/lib/libopus.so* /usr/local/lib/

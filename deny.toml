@@ -1,5 +1,5 @@
 [graph]
-features = ["bot", "transcribe"]
+features = ["bot", "transcribe", "turnero"]
 
 [advisories]
 version = 2

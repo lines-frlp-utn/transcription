@@ -23,6 +23,17 @@ services:
     init: true
     restart: unless-stopped
 
+  turnero:
+    build:
+      context: .
+      target: turnero
+    image: transcription-turnero
+    env_file: ${ENV_FILE:-${HOME}/.config/transcription/discord.env}
+    network_mode: host
+    profiles: [turnero]
+    init: true
+    restart: unless-stopped
+
 volumes:
   data:
   models:
