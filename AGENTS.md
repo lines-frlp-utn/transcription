@@ -6,6 +6,7 @@ Este repo graba una llamada de Discord, la transcribe en español y publica el t
 
 - `src/main.rs` entra al canal de voz General cuando hay alguien, graba, y al vaciarse el canal guarda un wav por hablante y un manifiesto `reunion-<unix>.json`.
 - `transcribe` mira esos manifiestos, corre Whisper small en español y publica en el canal de texto.
+- `turnero` es el único dueño de la GPU. Hace de proxy delante de Ollama para el chat y le da turnos cortos a `transcribe`, que transcribe de a tramos de cinco minutos, cada uno en un proceso hijo (`transcribe tramo`).
 - Las dos partes leen el mismo `RECORDINGS_DIR`. Sin esa variable, las dos usan `~/transcription/recordings`.
 - `src/lib.rs` tiene lo que comparten: el manifiesto tipado, la configuración, la captura a disco, la política de reintentos y la retención. La lógica que se pueda testear sin Discord va ahí, con sus tests.
 
@@ -17,8 +18,10 @@ Antes de abrir un PR, corré lo mismo que el CI:
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --all-targets --no-default-features --features transcribe -- -D warnings
+cargo clippy --locked --all-targets --no-default-features --features turnero -- -D warnings
 cargo test --locked
 cargo test --locked --no-default-features --features transcribe
+cargo test --locked --no-default-features --features turnero
 python3 scripts/no_comments.py --self-test && python3 scripts/no_comments.py
 ```
 
