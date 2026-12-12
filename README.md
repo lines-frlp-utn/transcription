@@ -41,7 +41,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-El `Dockerfile` tiene dos imágenes: `bot` (la que se construye por defecto) y `transcribe`. Las dos corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir.
+El `Dockerfile` tiene dos imágenes: `bot` (la que se construye por defecto) y `transcribe`. Las dos corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir. Si se corta la conexión de voz, guarda lo grabado y vuelve a entrar mientras haya gente.
 
 Cada tag `vX.Y.Z` publica las dos imágenes en GHCR y crea la release con la sección correspondiente de [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -72,13 +72,13 @@ Sin CUDA, el mismo comando con `--features transcribe` corre en CPU. La imagen d
 
 Los modelos se bajan de una revisión fija de Hugging Face y se verifica su sha256 antes de usarlos.
 
-`watch` publica cada manifiesto nuevo una sola vez. Si Discord responde 429, espera lo que pide. Si falla la red o Discord da un 5xx, reintenta con backoff. Una reunión que falla se reintenta cinco veces con espera creciente. Después queda marcada como fallida y se avisa en el canal. Cada mensaje lleva un nonce, así un reintento no la publica dos veces.
+`watch` publica cada manifiesto nuevo una sola vez. Si Discord responde 429, espera lo que pide. Si falla la red o Discord da un 5xx, reintenta con backoff. Un 401 detiene `watch`, porque el token no sirve. Cualquier otra falla, 403 incluido, se reintenta hasta cinco veces con espera creciente. Después queda marcada como fallida y se avisa en el canal. Cada mensaje lleva un nonce, así un reintento no la publica dos veces.
 
 ## Datos y privacidad
 
 El texto de la reunión no va a los logs: solo se registra cuántos caracteres y mensajes se publicaron.
 
-`watch` borra los wav, el manifiesto y la transcripción local de cada reunión ya resuelta cuando pasan `RETENTION_DAYS` días (30 por defecto). Con `RETENTION_DAYS=0` no borra nada. Las reuniones que todavía no se publicaron no se tocan.
+`watch` borra los wav, el manifiesto y la transcripción local de cada reunión publicada, o sin texto, cuando pasan `RETENTION_DAYS` días (30 por defecto). Con `RETENTION_DAYS=0` no borra nada. Nunca borra las reuniones pendientes, las que fallaron ni los `.part` de una grabación cortada: quedan para revisarlas a mano.
 
 ## Desarrollo
 

@@ -38,7 +38,7 @@ USER app
 FROM runtime AS transcribe
 COPY --from=build-transcribe /src/target/release/transcribe /usr/local/bin/transcribe
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
-    CMD find /data/posted/.heartbeat -mmin -1 | grep -q .
+    CMD find "$POSTED_DIR/.heartbeat" -mmin -1 | grep -q .
 ENTRYPOINT ["/usr/local/bin/transcribe"]
 CMD ["watch"]
 

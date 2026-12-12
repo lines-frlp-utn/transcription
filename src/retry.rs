@@ -41,7 +41,7 @@ pub fn meeting_backoff(failures: u32) -> Option<Duration> {
 }
 
 pub fn is_fatal(status: u16) -> bool {
-    matches!(status, 401 | 403)
+    status == 401
 }
 
 #[cfg(test)]
@@ -86,7 +86,7 @@ mod tests {
         assert_eq!(discord_delay(Some(400), None, "", 0), None);
         assert_eq!(discord_delay(Some(403), None, "", 0), None);
         assert!(is_fatal(401));
-        assert!(is_fatal(403));
+        assert!(!is_fatal(403));
         assert!(!is_fatal(404));
     }
 

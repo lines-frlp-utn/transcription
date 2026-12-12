@@ -6,7 +6,6 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 pub enum Kind {
     Manifest,
     Track,
-    Unfinished,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,21 +15,11 @@ pub struct MeetingFile {
 }
 
 pub fn classify(name: &str) -> Option<MeetingFile> {
-    let (hidden, rest) = match name.strip_prefix('.') {
-        Some(rest) => (true, rest),
-        None => (false, name),
-    };
-    let rest = rest.strip_prefix("reunion-")?;
+    let rest = name.strip_prefix("reunion-")?;
     let digits = rest.find(|c: char| !c.is_ascii_digit())?;
     let started = rest[..digits].parse().ok()?;
     let tail = &rest[digits..];
-    let kind = if hidden {
-        if tail.ends_with(".part") || tail.ends_with(".tmp") {
-            Kind::Unfinished
-        } else {
-            return None;
-        }
-    } else if tail == ".json" {
+    let kind = if tail == ".json" {
         Kind::Manifest
     } else if tail.starts_with('-') && tail.ends_with(".wav") {
         Kind::Track
@@ -76,20 +65,6 @@ mod tests {
                 kind: Kind::Track
             })
         );
-        assert_eq!(
-            classify(".reunion-100-77.wav.part"),
-            Some(MeetingFile {
-                started: 100,
-                kind: Kind::Unfinished
-            })
-        );
-        assert_eq!(
-            classify(".reunion-100.json.tmp"),
-            Some(MeetingFile {
-                started: 100,
-                kind: Kind::Unfinished
-            })
-        );
     }
 
     #[test]
@@ -98,6 +73,8 @@ mod tests {
         assert_eq!(classify("reunion-.json"), None);
         assert_eq!(classify("reunion-100.txt"), None);
         assert_eq!(classify(".reunion-100.json"), None);
+        assert_eq!(classify(".reunion-100-77.wav.part"), None);
+        assert_eq!(classify(".reunion-100.json.tmp"), None);
         assert_eq!(classify("reunion-100-77.wav.bak"), None);
     }
 

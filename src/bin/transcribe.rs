@@ -14,7 +14,7 @@ use tracing::{error, info, warn};
 use transcription::config::{self, ConfigError, Process};
 use transcription::discord::{self, MESSAGE_LIMIT};
 use transcription::manifest::{self, Manifest, Outcome};
-use transcription::retention::{self, Kind};
+use transcription::retention;
 use transcription::retry;
 use transcription::transcript::{self, Line};
 use whisper_rs::{
@@ -30,6 +30,7 @@ const USER_AGENT: &str = concat!(
 const POLL: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 const HEARTBEAT: &str = ".heartbeat";
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 
 struct Model {
     label: &'static str,
@@ -167,6 +168,10 @@ impl Dirs {
         self.posted.join(format!("{name}.posted"))
     }
 
+    fn settled(&self, name: &str) -> bool {
+        fs::read_to_string(self.marker(name)).is_ok_and(|body| Outcome::settles(&body))
+    }
+
     fn mark(&self, name: &str, outcome: &Outcome) -> Result<(), Fail> {
         fs::write(self.marker(name), outcome.body())?;
         Ok(())
@@ -187,10 +192,16 @@ fn watch() -> Result<(), Fail> {
         retencion_dias = keep_days.unwrap_or(0),
         "mirando"
     );
+    let heartbeat = dirs.posted.join(HEARTBEAT);
+    thread::spawn(move || loop {
+        if let Err(err) = fs::write(&heartbeat, format!("{}\n", unix_secs())) {
+            warn!("no pude escribir el heartbeat: {err}");
+        }
+        thread::sleep(HEARTBEAT_EVERY);
+    });
     let mut pending = HashMap::<String, Pending>::new();
     let mut last_sweep: Option<Instant> = None;
     loop {
-        fs::write(dirs.posted.join(HEARTBEAT), format!("{}\n", unix_secs()))?;
         if let Some(days) = keep_days {
             if last_sweep.is_none_or(|at| at.elapsed() >= SWEEP_EVERY) {
                 sweep(&dirs, days);
@@ -261,9 +272,7 @@ fn sweep(dirs: &Dirs, keep_days: u64) {
         if !retention::expired(file.started, now, keep_days) {
             continue;
         }
-        let settled = file.kind == Kind::Unfinished
-            || dirs.marker(&manifest::manifest_name(file.started)).exists();
-        if settled {
+        if dirs.settled(&manifest::manifest_name(file.started)) {
             remove(&path);
         }
     }
@@ -273,7 +282,7 @@ fn sweep(dirs: &Dirs, keep_days: u64) {
             continue;
         };
         if retention::expired(started, now, keep_days)
-            && dirs.marker(&manifest::manifest_name(started)).exists()
+            && dirs.settled(&manifest::manifest_name(started))
         {
             remove(&path);
         }
@@ -497,10 +506,26 @@ fn ensure_model(model: &Model) -> Result<PathBuf, Fail> {
     }
     let path = config::cache_dir(&Process)?.join(model.file);
     if fs::metadata(&path).is_ok_and(|meta| meta.len() == model.size) {
-        return Ok(path);
+        if sha256_of(&path)? == model.sha256 {
+            return Ok(path);
+        }
+        warn!(
+            modelo = model.label,
+            "el modelo en caché no coincide, lo bajo de nuevo"
+        );
     }
     download(model, &path)?;
     Ok(path)
+}
+
+fn sha256_of(path: &Path) -> Result<String, Fail> {
+    let mut sink = Hashing {
+        inner: io::sink(),
+        hasher: Sha256::new(),
+        bytes: 0,
+    };
+    io::copy(&mut File::open(path)?, &mut sink)?;
+    Ok(format!("{:x}", sink.hasher.finalize()))
 }
 
 struct Hashing<W> {
@@ -756,6 +781,9 @@ mod tests {
         touch(&dirs.recordings, "reunion-200.json");
         touch(&dirs.recordings, "reunion-200-1.wav");
         touch(&dirs.recordings, ".reunion-300-1.wav.part");
+        touch(&dirs.recordings, "reunion-400.json");
+        touch(&dirs.recordings, "reunion-400-1.wav");
+        dirs.mark("reunion-400.json", &Outcome::Failed).unwrap();
         touch(&dirs.recordings, "notas.txt");
         let fresh = unix_secs();
         touch(&dirs.recordings, &format!("reunion-{fresh}.json"));
@@ -776,10 +804,13 @@ mod tests {
         assert_eq!(
             left,
             vec![
+                ".reunion-300-1.wav.part".to_string(),
                 "notas.txt".to_string(),
                 format!("reunion-{fresh}.json"),
                 "reunion-200-1.wav".to_string(),
                 "reunion-200.json".to_string(),
+                "reunion-400-1.wav".to_string(),
+                "reunion-400.json".to_string(),
             ]
         );
         assert!(!dirs.posted.join("reunion-100.json.txt").exists());

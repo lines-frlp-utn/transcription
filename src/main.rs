@@ -19,7 +19,7 @@ use songbird::{
     Config as SongbirdConfig, CoreEvent, Event, EventContext, EventHandler as VoiceEventHandler,
     SerenityInit, Songbird,
 };
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tracing::{error, info, warn};
 use transcription::capture::{Finished, Recording};
 use transcription::config::{self, ConfigError, Process};
@@ -27,6 +27,7 @@ use transcription::manifest::{Manifest, Speaker};
 
 const NOTICE: &str = "Estoy grabando esta llamada para transcribirla. La transcripción se publica en el canal de texto cuando el canal de voz queda vacío.";
 const RETRY_JOIN: Duration = Duration::from_secs(30);
+const NAME_LOOKUP: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wish {
@@ -63,6 +64,7 @@ struct App {
     names: Mutex<HashMap<u64, String>>,
     recording: Mutex<Option<Recording>>,
     wish: watch::Sender<Wish>,
+    dropped: Notify,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +149,7 @@ async fn run(settings: Settings) -> ExitCode {
         names: Mutex::new(HashMap::new()),
         recording: Mutex::new(None),
         wish,
+        dropped: Notify::new(),
     });
 
     let voice = Songbird::serenity_from_config(
@@ -312,15 +315,27 @@ async fn follow(
         if wish == Wish::Shutdown {
             return;
         }
-        let changed = if wish == Wish::Occupied && !in_call {
-            tokio::time::timeout(RETRY_JOIN, wishes.changed())
-                .await
-                .unwrap_or(Ok(()))
-        } else {
-            wishes.changed().await
+        let retrying = wish == Wish::Occupied && !in_call;
+        let next_wish = async {
+            if retrying {
+                tokio::time::timeout(RETRY_JOIN, wishes.changed())
+                    .await
+                    .unwrap_or(Ok(()))
+            } else {
+                wishes.changed().await
+            }
         };
-        if changed.is_err() {
-            return;
+        tokio::select! {
+            changed = next_wish => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = app.dropped.notified(), if in_call => {
+                warn!("me sacaron de la llamada, guardo y vuelvo a entrar si sigue habiendo gente");
+                stop_recording(&app, &voice, &http, &cache).await;
+                in_call = false;
+            }
         }
     }
 }
@@ -332,7 +347,11 @@ async fn start_recording(app: &Arc<App>, voice: &Songbird, http: &Http) -> bool 
         let call_lock = voice.get_or_insert(app.guild_id);
         let mut call = call_lock.lock().await;
         call.remove_all_global_events();
-        for event in [CoreEvent::SpeakingStateUpdate, CoreEvent::VoiceTick] {
+        for event in [
+            CoreEvent::SpeakingStateUpdate,
+            CoreEvent::VoiceTick,
+            CoreEvent::DriverDisconnect,
+        ] {
             call.add_global_event(
                 Event::Core(event),
                 Receiver {
@@ -375,16 +394,15 @@ async fn stop_recording(app: &App, voice: &Songbird, http: &Http, cache: &Cache)
         return;
     };
     let finished = match tokio::task::spawn_blocking(move || recording.finish()).await {
-        Ok(Ok(finished)) => finished,
-        Ok(Err(err)) => {
-            error!("no pude cerrar los wav de la reunión: {err}");
-            return;
-        }
+        Ok(finished) => finished,
         Err(err) => {
             error!("la tarea que cierra los wav terminó mal: {err}");
             return;
         }
     };
+    for lost in &finished.lost {
+        error!("no pude cerrar una pista, queda afuera del manifiesto: {lost}");
+    }
     if finished.tracks.is_empty() {
         info!(
             ticks_sin_voz = finished.silent_ticks,
@@ -424,6 +442,13 @@ async fn save_manifest(app: &App, http: &Http, cache: &Cache, finished: Finished
 #[async_trait]
 impl VoiceEventHandler for Receiver {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        if let EventContext::DriverDisconnect(data) = ctx {
+            if let Some(reason) = data.reason {
+                warn!("se cortó la conexión de voz: {reason:?}");
+                self.app.dropped.notify_one();
+            }
+            return None;
+        }
         let mut recording = lock(&self.app.recording);
         let recording = recording.as_mut()?;
         match ctx {
@@ -458,7 +483,9 @@ impl VoiceEventHandler for Receiver {
 
 async fn speaker_name(app: &App, http: &Http, cache: &Cache, user_id: u64) -> String {
     let id = UserId::new(user_id);
-    if let Ok(member) = http.get_member(app.guild_id, id).await {
+    if let Ok(Ok(member)) =
+        tokio::time::timeout(NAME_LOOKUP, http.get_member(app.guild_id, id)).await
+    {
         return member_label(&member);
     }
     if let Some(name) = lock(&app.names).get(&user_id) {

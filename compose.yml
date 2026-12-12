@@ -7,8 +7,9 @@ services:
     env_file: ${ENV_FILE:-${HOME}/.config/transcription/discord.env}
     volumes:
       - data:/data
+    init: true
     restart: unless-stopped
-    stop_grace_period: 30s
+    stop_grace_period: 60s
 
   transcribe:
     build:
@@ -19,6 +20,7 @@ services:
     volumes:
       - data:/data
       - models:/cache
+    init: true
     restart: unless-stopped
 
 volumes:

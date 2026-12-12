@@ -74,6 +74,10 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    pub fn settles(body: &str) -> bool {
+        matches!(body.lines().next(), Some("publicado" | "vacio"))
+    }
+
     pub fn body(&self) -> String {
         match self {
             Outcome::Published(ids) if ids.is_empty() => "publicado\n".to_string(),
@@ -159,5 +163,11 @@ mod tests {
         assert_eq!(Outcome::Published(vec![]).body(), "publicado\n");
         assert_eq!(Outcome::Empty.body(), "vacio\n");
         assert_eq!(Outcome::Failed.body(), "falló\n");
+        assert!(Outcome::settles(
+            &Outcome::Published(vec!["1".into()]).body()
+        ));
+        assert!(Outcome::settles(&Outcome::Empty.body()));
+        assert!(!Outcome::settles(&Outcome::Failed.body()));
+        assert!(!Outcome::settles(""));
     }
 }

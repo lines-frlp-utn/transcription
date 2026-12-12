@@ -101,6 +101,7 @@ pub struct Finished {
     pub started: u64,
     pub silent_ticks: u64,
     pub tracks: Vec<FinishedTrack>,
+    pub lost: Vec<String>,
 }
 
 pub struct Recording {
@@ -160,14 +161,22 @@ impl Recording {
         Ok(stored)
     }
 
-    pub fn finish(self) -> io::Result<Finished> {
+    pub fn finish(self) -> Finished {
         let mut tracks: Vec<_> = self.tracks.into_iter().collect();
         tracks.sort_by_key(|(ssrc, _)| *ssrc);
         let mut finished = Vec::new();
+        let mut lost = Vec::new();
         for (ssrc, track) in tracks {
             let samples = track.writer.len();
-            track.writer.finalize().map_err(io::Error::other)?;
-            fs::rename(&track.part, self.dir.join(&track.wav))?;
+            let closed = track
+                .writer
+                .finalize()
+                .map_err(io::Error::other)
+                .and_then(|()| fs::rename(&track.part, self.dir.join(&track.wav)));
+            if let Err(err) = closed {
+                lost.push(format!("{}: {err}", track.part.display()));
+                continue;
+            }
             finished.push(FinishedTrack {
                 ssrc,
                 user_id: self.users.get(&ssrc).copied(),
@@ -176,11 +185,12 @@ impl Recording {
                 seconds: samples as f32 / SAMPLE_RATE as f32,
             });
         }
-        Ok(Finished {
+        Finished {
             started: self.started,
             silent_ticks: self.silent_ticks,
             tracks: finished,
-        })
+            lost,
+        }
     }
 }
 
@@ -230,7 +240,8 @@ mod tests {
         let hidden = fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(hidden, 2);
 
-        let finished = recording.finish().expect("finish");
+        let finished = recording.finish();
+        assert!(finished.lost.is_empty());
         assert_eq!(finished.started, 1000);
         assert_eq!(finished.silent_ticks, 1);
         assert_eq!(finished.tracks.len(), 2);
@@ -250,13 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn a_track_that_cannot_be_closed_does_not_lose_the_others() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut recording = Recording::new(dir.path().to_path_buf(), 9);
+        let voice = tone(50);
+        recording
+            .tick([(1, voice.as_slice()), (2, voice.as_slice())])
+            .unwrap();
+        fs::create_dir(dir.path().join("reunion-9-1.wav")).unwrap();
+        fs::write(dir.path().join("reunion-9-1.wav").join("ocupa"), "x").unwrap();
+        let finished = recording.finish();
+        assert_eq!(finished.lost.len(), 1);
+        assert_eq!(finished.tracks.len(), 1);
+        assert_eq!(finished.tracks[0].ssrc, 2);
+        assert!(dir.path().join("reunion-9-2.wav").is_file());
+    }
+
+    #[test]
     fn a_silent_meeting_finishes_without_tracks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut recording = Recording::new(dir.path().to_path_buf(), 5);
         let silence = vec![0i16; FRAME_SAMPLES * 2];
         assert!(!recording.tick([(1, silence.as_slice())]).unwrap());
         assert!(!recording.heard());
-        let finished = recording.finish().unwrap();
+        let finished = recording.finish();
         assert!(finished.tracks.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
