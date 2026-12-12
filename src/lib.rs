@@ -5,7 +5,6 @@ pub mod manifest;
 pub mod retention;
 pub mod retry;
 pub mod transcript;
-pub mod turno;
 
 pub fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

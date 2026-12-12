@@ -6,7 +6,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y l
 
 ### Agregado
 
-- `turnero`: un proxy delante de Ollama que reparte la GPU. El chat pasa primero. `transcribe` pide un turno con `TURNERO_URL` y lo devuelve al terminar cada tramo.
+- `transcribe` pide un turno a un turnero externo con `TURNERO_URL` antes de cada tramo y lo devuelve al terminar. Sin esa variable transcribe igual.
 - `transcribe` corta cada hablante en tramos de hasta cinco minutos, en los silencios de la reunión, y transcribe cada tramo en un proceso hijo (`transcribe tramo`), así la VRAM queda libre al terminar.
 - El bot avisa en el chat del canal de voz que está grabando.
 - `watch` borra el audio y la transcripción local de las reuniones publicadas después de `RETENTION_DAYS` días (30 por defecto). Las fallidas y las grabaciones cortadas se conservan.

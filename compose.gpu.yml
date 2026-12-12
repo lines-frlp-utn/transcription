@@ -15,6 +15,3 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
-
-  turnero:
-    profiles: !reset []

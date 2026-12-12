@@ -24,9 +24,6 @@ RUN cargo build --release --locked --bin transcription-bot
 FROM toolchain AS build-transcribe
 RUN cargo build --release --locked --bin transcribe --no-default-features --features transcribe
 
-FROM toolchain AS build-turnero
-RUN cargo build --release --locked --bin turnero --no-default-features --features turnero
-
 FROM nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:520292dbb4f755fd360766059e62956e9379485d9e073bbd2f6e3c20c270ed66 AS build-transcribe-cuda
 ARG CUDAARCHS=86
 ENV CUDAARCHS=${CUDAARCHS} \
@@ -64,11 +61,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
     CMD find "$POSTED_DIR/.heartbeat" -mmin -1 | grep -q .
 ENTRYPOINT ["/usr/local/bin/transcribe"]
 CMD ["watch"]
-
-FROM runtime AS turnero
-COPY --from=build-turnero /src/target/release/turnero /usr/local/bin/turnero
-EXPOSE 8007
-ENTRYPOINT ["/usr/local/bin/turnero"]
 
 FROM runtime AS bot
 COPY --from=build-bot /usr/local/lib/libopus.so* /usr/local/lib/

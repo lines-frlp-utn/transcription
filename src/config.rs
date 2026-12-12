@@ -2,7 +2,6 @@ use std::env;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub const DEFAULT_RETENTION_DAYS: u64 = 30;
 
@@ -164,21 +163,6 @@ pub fn retention_days(source: &(impl Source + ?Sized)) -> Result<Option<u64>, Co
     Ok((days > 0).then_some(days))
 }
 
-pub fn seconds(
-    source: &(impl Source + ?Sized),
-    name: &'static str,
-    default: Duration,
-) -> Result<Duration, ConfigError> {
-    match source.get(name) {
-        Some(value) => value
-            .trim()
-            .parse::<u64>()
-            .map(Duration::from_secs)
-            .map_err(|_| ConfigError::NotANumber(name)),
-        None => Ok(default),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,17 +232,5 @@ mod tests {
         assert_eq!(retention_days(off), Ok(None));
         let bad: &[(&str, &str)] = &[("RETENTION_DAYS", "una semana")];
         assert!(retention_days(bad).is_err());
-    }
-
-    #[test]
-    fn seconds_fall_back_to_the_default() {
-        let source: &[(&str, &str)] = &[("A", "5"), ("B", "medio minuto")];
-        let default = Duration::from_secs(30);
-        assert_eq!(seconds(source, "A", default), Ok(Duration::from_secs(5)));
-        assert_eq!(seconds(source, "C", default), Ok(default));
-        assert_eq!(
-            seconds(source, "B", default),
-            Err(ConfigError::NotANumber("B"))
-        );
     }
 }

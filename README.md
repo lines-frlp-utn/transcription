@@ -41,7 +41,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-El `Dockerfile` tiene cuatro imágenes: `bot` (la que se construye por defecto), `transcribe`, `transcribe-cuda` y `turnero`. Todas corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir. Si se corta la conexión de voz, guarda lo grabado y vuelve a entrar mientras haya gente.
+El `Dockerfile` tiene tres imágenes: `bot` (la que se construye por defecto), `transcribe` y `transcribe-cuda`. Todas corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir. Si se corta la conexión de voz, guarda lo grabado y vuelve a entrar mientras haya gente.
 
 Cada tag `vX.Y.Z` publica las imágenes en GHCR y crea la release con la sección correspondiente de [`CHANGELOG.md`](CHANGELOG.md).
 
@@ -76,18 +76,9 @@ Los modelos se bajan de una revisión fija de Hugging Face y se verifica su sha2
 
 ## GPU compartida con el chat
 
-En el servidor, Whisper y el chat de tics-agent (Qwen en Ollama) comparten una RTX 3070 de 8 GB, y entra un solo modelo por vez. `turnero` es el único que decide quién la usa:
+En el servidor, Whisper y el chat de tics-agent comparten una RTX 3070 de 8 GB. El que reparte la GPU es [turnero](https://github.com/lines-frlp-utn/turnero), un servicio aparte. Con `TURNERO_URL=http://<host>:8007`, `transcribe` pide un turno antes de cada tramo y lo devuelve al terminar. Sin esa variable transcribe igual.
 
-- El chat va primero. tics-agent apunta `CHAT_BASE_URL` a `http://<host>:8007/v1` en lugar de ir directo a Ollama. El turnero reenvía cada pedido tal cual, con streaming.
-- `transcribe`, con `TURNERO_URL=http://<host>:8007`, pide un turno antes de cada tramo de cinco minutos. El turno llega cuando no hay chats en curso ni esperando y pasaron 30 s del último. Antes de darlo, el turnero saca el modelo de Ollama de la GPU.
-- Un chat que llega durante un turno espera a que `transcribe` lo devuelva, unos segundos por tramo. Si `transcribe` lleva 10 minutos esperando, los chats nuevos esperan a que terminen los que están en curso y entra el tramo. Un turno que no se devuelve vence a los 90 s.
-
-```bash
-cargo build --release --bin turnero --no-default-features --features turnero
-OLLAMA_URL=http://127.0.0.1:8005 ./target/release/turnero
-```
-
-En la máquina con GPU, `compose.gpu.yml` cambia `transcribe` por la imagen `transcribe-cuda`, le da la GPU, le pasa `TURNERO_URL` y levanta el turnero, que usa la red del host para llegar a Ollama:
+En la máquina con GPU, `compose.gpu.yml` cambia `transcribe` por la imagen `transcribe-cuda`, le da la GPU y le pasa `TURNERO_URL`:
 
 ```bash
 docker compose -f compose.yml -f compose.gpu.yml up -d --build
