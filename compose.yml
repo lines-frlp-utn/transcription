@@ -1,0 +1,26 @@
+services:
+  bot:
+    build:
+      context: .
+      target: bot
+    image: transcription-bot
+    env_file: ${ENV_FILE:-${HOME}/.config/transcription/discord.env}
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  transcribe:
+    build:
+      context: .
+      target: transcribe
+    image: transcription-transcribe
+    env_file: ${ENV_FILE:-${HOME}/.config/transcription/discord.env}
+    volumes:
+      - data:/data
+      - models:/cache
+    restart: unless-stopped
+
+volumes:
+  data:
+  models:

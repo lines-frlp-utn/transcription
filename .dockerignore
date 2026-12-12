@@ -1,3 +1,7 @@
 target
 .git
+.github
 *.md
+compose.yml
+.env*
+discord.env
