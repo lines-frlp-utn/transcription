@@ -1,165 +1,143 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, copy, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest::blocking::{Client, Response};
-use serde_json::Value;
+use reqwest::blocking::{Client, RequestBuilder};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tracing::{error, info, warn};
+use transcription::config::{self, ConfigError, Process};
+use transcription::discord::{self, MESSAGE_LIMIT};
+use transcription::manifest::{self, Manifest, Outcome};
+use transcription::retention::{self, Kind};
+use transcription::retry;
+use transcription::transcript::{self, Line};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadParams,
 };
 
 const API: &str = "https://discord.com/api/v10";
-const WHISPER_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin";
-const VAD_URL: &str =
-    "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin";
+const USER_AGENT: &str = concat!(
+    "DiscordBot (https://github.com/lines-frlp-utn/transcription, ",
+    env!("CARGO_PKG_VERSION"),
+    ")"
+);
+const POLL: Duration = Duration::from_secs(2);
+const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+const HEARTBEAT: &str = ".heartbeat";
 
+struct Model {
+    label: &'static str,
+    env: &'static str,
+    file: &'static str,
+    url: &'static str,
+    size: u64,
+    sha256: &'static str,
+}
+
+const WHISPER: Model = Model {
+    label: "whisper small",
+    env: "WHISPER_MODEL",
+    file: "ggml-small.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+    size: 487_601_967,
+    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+};
+
+const VAD: Model = Model {
+    label: "vad",
+    env: "WHISPER_VAD_MODEL",
+    file: "ggml-silero-v6.2.0.bin",
+    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin",
+    size: 885_098,
+    sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+};
+
+#[derive(Debug)]
 enum Fail {
     Discord { code: u16, detail: String },
     Message(String),
 }
 
-fn main() {
-    load_env();
-    let mut args = env::args().skip(1);
-    let result = match args.next().as_deref() {
-        Some("watch") => {
-            if args.next().is_some() {
-                usage();
+impl From<io::Error> for Fail {
+    fn from(err: io::Error) -> Self {
+        Fail::Message(err.to_string())
+    }
+}
+
+impl From<ConfigError> for Fail {
+    fn from(err: ConfigError) -> Self {
+        Fail::Message(err.to_string())
+    }
+}
+
+impl Fail {
+    fn is_fatal(&self) -> bool {
+        matches!(self, Fail::Discord { code, .. } if retry::is_fatal(*code))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Watch,
+    Once(PathBuf),
+    Send { mark: String, text: Option<String> },
+}
+
+fn parse_command(args: impl IntoIterator<Item = String>) -> Option<Command> {
+    let mut args = args.into_iter();
+    let command = match args.next()?.as_str() {
+        "watch" => Command::Watch,
+        "once" => Command::Once(PathBuf::from(args.next()?)),
+        "send" => {
+            let mut mark = String::new();
+            let mut text = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--mark" => mark = args.next()?,
+                    "--text" => text = Some(args.next()?).filter(|text| !text.is_empty()),
+                    _ => return None,
+                }
             }
-            watch()
+            return Some(Command::Send { mark, text });
         }
-        Some("once") => {
-            let Some(path) = args.next() else {
-                usage();
+        _ => return None,
+    };
+    args.next().is_none().then_some(command)
+}
+
+fn main() -> ExitCode {
+    config::load_env_files();
+    transcription::init_logging();
+    let Some(command) = parse_command(env::args().skip(1)) else {
+        eprintln!(
+            "uso: transcribe watch | once <manifiesto> | send [--mark NOMBRE] [--text TEXTO]"
+        );
+        return ExitCode::from(2);
+    };
+    let result = match command {
+        Command::Watch => watch(),
+        Command::Once(path) => once(&path),
+        Command::Send { mark, text } => {
+            let text = match text {
+                Some(text) => text,
+                None => io::read_to_string(io::stdin()).unwrap_or_default(),
             };
-            if args.next().is_some() {
-                usage();
-            }
-            once(&path)
-        }
-        Some("send") => {
-            let (mark, text) = parse_send(args);
             send(&mark, &text)
         }
-        _ => usage(),
     };
-    if let Err(err) = result {
-        eprintln!("{}", describe(&err));
-        process::exit(1);
-    }
-}
-
-fn usage() -> ! {
-    eprintln!("uso: transcribe watch | once <manifiesto> | send [--mark NOMBRE] [--text TEXTO]");
-    process::exit(2);
-}
-
-fn parse_send(args: impl Iterator<Item = String>) -> (String, String) {
-    let mut mark = String::new();
-    let mut text = String::new();
-    let mut got_text = false;
-    let mut args = args;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--mark" => {
-                let Some(value) = args.next() else {
-                    usage();
-                };
-                mark = value;
-            }
-            "--text" => {
-                let Some(value) = args.next() else {
-                    usage();
-                };
-                text = value;
-                got_text = true;
-            }
-            _ => usage(),
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            error!("{}", describe(&err));
+            ExitCode::FAILURE
         }
     }
-    if !got_text || text.is_empty() {
-        text = io::read_to_string(io::stdin()).unwrap_or_default();
-    }
-    (mark, text)
-}
-
-fn load_env() {
-    let path = if let Ok(path) = env::var("ENV_FILE") {
-        PathBuf::from(path)
-    } else {
-        let Ok(home) = env::var("HOME") else {
-            return;
-        };
-        PathBuf::from(home).join(".config/transcription/discord.env")
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return;
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if env::var(key).is_err() {
-            env::set_var(key, value);
-        }
-    }
-}
-
-fn home() -> Result<PathBuf, Fail> {
-    env::var("HOME")
-        .map(PathBuf::from)
-        .map_err(|_| Fail::Message("falta HOME".into()))
-}
-
-fn recordings_dir() -> Result<PathBuf, Fail> {
-    if let Ok(path) = env::var("RECORDINGS_DIR") {
-        Ok(PathBuf::from(path))
-    } else {
-        Ok(home()?.join("transcription/recordings"))
-    }
-}
-
-fn posted_dir() -> Result<PathBuf, Fail> {
-    let path = if let Ok(path) = env::var("POSTED_DIR") {
-        PathBuf::from(path)
-    } else {
-        home()?.join("transcription/posted")
-    };
-    fs::create_dir_all(&path).map_err(|err| Fail::Message(err.to_string()))?;
-    Ok(path)
-}
-
-fn cache_dir() -> Result<PathBuf, Fail> {
-    let base = if let Ok(path) = env::var("XDG_CACHE_HOME") {
-        PathBuf::from(path)
-    } else {
-        home()?.join(".cache")
-    };
-    Ok(base.join("transcription"))
-}
-
-fn marker_path(name: &str) -> Result<PathBuf, Fail> {
-    Ok(posted_dir()?.join(format!("{name}.posted")))
-}
-
-fn say(text: &str) {
-    println!("{text}");
-    let _ = io::stdout().flush();
-}
-
-fn redact_text(text: &str) -> String {
-    let token = env::var("DISCORD_TOKEN").unwrap_or_default();
-    transcription::redact(text, &token)
 }
 
 fn describe(err: &Fail) -> String {
@@ -167,87 +145,175 @@ fn describe(err: &Fail) -> String {
         Fail::Discord { code, detail } => format!("Discord respondió {code}: {detail}"),
         Fail::Message(text) => text.clone(),
     };
-    redact_text(&raw)
+    discord::redact(&raw, &env::var("DISCORD_TOKEN").unwrap_or_default())
 }
 
-fn device_name() -> &'static str {
-    if cfg!(feature = "cuda") {
-        "cuda"
-    } else {
-        "cpu"
+struct Dirs {
+    recordings: PathBuf,
+    posted: PathBuf,
+}
+
+impl Dirs {
+    fn from_env() -> Result<Self, Fail> {
+        let posted = config::posted_dir(&Process)?;
+        fs::create_dir_all(&posted)?;
+        Ok(Self {
+            recordings: config::recordings_dir(&Process)?,
+            posted,
+        })
     }
+
+    fn marker(&self, name: &str) -> PathBuf {
+        self.posted.join(format!("{name}.posted"))
+    }
+
+    fn mark(&self, name: &str, outcome: &Outcome) -> Result<(), Fail> {
+        fs::write(self.marker(name), outcome.body())?;
+        Ok(())
+    }
+}
+
+struct Pending {
+    failures: u32,
+    next_try: Instant,
 }
 
 fn watch() -> Result<(), Fail> {
-    let directory = recordings_dir()?;
-    say(&format!("mirando {}", directory.display()));
-    let client = http_client(Duration::from_secs(30))?;
-    let mut sizes = HashMap::<String, u64>::new();
-    let mut failures = HashMap::<String, u32>::new();
+    let dirs = Dirs::from_env()?;
+    let keep_days = config::retention_days(&Process)?;
+    let discord = Discord::from_env()?;
+    info!(
+        grabaciones = %dirs.recordings.display(),
+        retencion_dias = keep_days.unwrap_or(0),
+        "mirando"
+    );
+    let mut pending = HashMap::<String, Pending>::new();
+    let mut last_sweep: Option<Instant> = None;
     loop {
-        for manifest in list_manifests(&directory)? {
-            let Some(name) = manifest
-                .file_name()
-                .and_then(|value| value.to_str())
-                .map(str::to_string)
-            else {
+        fs::write(dirs.posted.join(HEARTBEAT), format!("{}\n", unix_secs()))?;
+        if let Some(days) = keep_days {
+            if last_sweep.is_none_or(|at| at.elapsed() >= SWEEP_EVERY) {
+                sweep(&dirs, days);
+                last_sweep = Some(Instant::now());
+            }
+        }
+        for manifest in list_manifests(&dirs.recordings)? {
+            let Some(name) = file_name(&manifest) else {
                 continue;
             };
-            if marker_path(&name)?.exists() {
+            if dirs.marker(&name).exists() {
                 continue;
             }
-            let size = fs::metadata(&manifest)
-                .map_err(|err| Fail::Message(err.to_string()))?
-                .len();
-            let previous = sizes.get(&name).copied();
-            sizes.insert(name.clone(), size);
-            if !transcription::size_is_stable(previous, size) {
+            if pending
+                .get(&name)
+                .is_some_and(|retry| Instant::now() < retry.next_try)
+            {
                 continue;
             }
-            if let Err(err) = publish_meeting(&client, &manifest) {
-                let fatal = matches!(
-                    err,
-                    Fail::Discord {
-                        code: 401 | 403,
-                        ..
+            let Err(err) = publish_meeting(&discord, &dirs, &manifest) else {
+                pending.remove(&name);
+                continue;
+            };
+            if err.is_fatal() {
+                return Err(err);
+            }
+            let failures = pending.get(&name).map_or(0, |retry| retry.failures) + 1;
+            match retry::meeting_backoff(failures) {
+                Some(delay) => {
+                    warn!(
+                        reunion = %name,
+                        intento = failures,
+                        reintento_en_s = delay.as_secs(),
+                        "falló: {}",
+                        describe(&err)
+                    );
+                    pending.insert(
+                        name,
+                        Pending {
+                            failures,
+                            next_try: Instant::now() + delay,
+                        },
+                    );
+                }
+                None => {
+                    error!(reunion = %name, "dejo de reintentar: {}", describe(&err));
+                    dirs.mark(&name, &Outcome::Failed)?;
+                    pending.remove(&name);
+                    let notice = format!(
+                        "No pude transcribir {name}. El audio sigue en el servidor para revisarlo."
+                    );
+                    if let Err(err) = discord.post_text(&notice, &format!("{name}-falla")) {
+                        warn!("tampoco pude avisar en el canal: {}", describe(&err));
                     }
-                );
-                let discord = matches!(err, Fail::Discord { .. });
-                let line = describe(&err);
-                if discord {
-                    say(&line);
-                } else {
-                    say(&format!("falló {name}: {line}"));
-                }
-                if fatal {
-                    process::exit(1);
-                }
-                let count = failures.entry(name.clone()).or_insert(0);
-                *count += 1;
-                if *count >= 2 {
-                    mark(&name, "falló", "")?;
-                    say(&format!("dejo {name} sin reintentar"));
                 }
             }
         }
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(POLL);
     }
 }
 
-fn list_manifests(directory: &Path) -> Result<Vec<PathBuf>, Fail> {
-    let mut manifests = Vec::new();
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(manifests),
-        Err(err) => return Err(Fail::Message(err.to_string())),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|err| Fail::Message(err.to_string()))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+fn sweep(dirs: &Dirs, keep_days: u64) {
+    let now = unix_secs();
+    for path in list_dir(&dirs.recordings) {
+        let Some(file) = file_name(&path).and_then(|name| retention::classify(&name)) else {
             continue;
         };
-        if path.is_file() && name.starts_with("reunion-") && name.ends_with(".json") {
+        if !retention::expired(file.started, now, keep_days) {
+            continue;
+        }
+        let settled = file.kind == Kind::Unfinished
+            || dirs.marker(&manifest::manifest_name(file.started)).exists();
+        if settled {
+            remove(&path);
+        }
+    }
+    for path in list_dir(&dirs.posted) {
+        let Some(started) = file_name(&path).and_then(|name| retention::transcript_started(&name))
+        else {
+            continue;
+        };
+        if retention::expired(started, now, keep_days)
+            && dirs.marker(&manifest::manifest_name(started)).exists()
+        {
+            remove(&path);
+        }
+    }
+}
+
+fn remove(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => info!(archivo = %path.display(), "borrado por retención"),
+        Err(err) => warn!("no pude borrar {}: {err}", path.display()),
+    }
+}
+
+fn list_dir(directory: &Path) -> Vec<PathBuf> {
+    match fs::read_dir(directory) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(err) => {
+            if err.kind() != io::ErrorKind::NotFound {
+                warn!("no pude leer {}: {err}", directory.display());
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name()?.to_str().map(str::to_string)
+}
+
+fn list_manifests(directory: &Path) -> Result<Vec<PathBuf>, Fail> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut manifests = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file() && file_name(&path).is_some_and(|name| manifest::is_manifest_name(&name))
+        {
             manifests.push(path);
         }
     }
@@ -255,106 +321,103 @@ fn list_manifests(directory: &Path) -> Result<Vec<PathBuf>, Fail> {
     Ok(manifests)
 }
 
-fn once(path: &str) -> Result<(), Fail> {
-    let client = http_client(Duration::from_secs(30))?;
-    publish_meeting(&client, Path::new(path))
+fn once(path: &Path) -> Result<(), Fail> {
+    publish_meeting(&Discord::from_env()?, &Dirs::from_env()?, path)
 }
 
 fn send(mark_name: &str, text: &str) -> Result<(), Fail> {
-    let client = http_client(Duration::from_secs(30))?;
-    let where_ = channel_label(&client)?;
-    let ids = post_text(&client, text)?;
+    let discord = Discord::from_env()?;
+    let channel = discord.channel_label()?;
+    let key = if mark_name.is_empty() {
+        text
+    } else {
+        mark_name
+    };
+    let ids = discord.post_text(text, key)?;
     if !mark_name.is_empty() {
-        mark(mark_name, "publicado", &ids.join(" "))?;
-        let transcript = posted_dir()?.join(format!("{mark_name}.txt"));
-        fs::write(transcript, format!("{}\n", text.trim()))
-            .map_err(|err| Fail::Message(err.to_string()))?;
+        let dirs = Dirs::from_env()?;
+        dirs.mark(mark_name, &Outcome::Published(ids.clone()))?;
+        fs::write(
+            dirs.posted.join(format!("{mark_name}.txt")),
+            format!("{}\n", text.trim()),
+        )?;
     }
-    say(&format!("publicado en {where_}: {}", text.trim()));
+    info!(canal = %channel, caracteres = text.trim().chars().count(), mensajes = ids.len(), "publicado");
     Ok(())
 }
 
-fn publish_meeting(client: &Client, manifest_path: &Path) -> Result<(), Fail> {
+fn publish_meeting(discord: &Discord, dirs: &Dirs, manifest_path: &Path) -> Result<(), Fail> {
     let raw = fs::read_to_string(manifest_path)
         .map_err(|err| Fail::Message(format!("no pude leer {}: {err}", manifest_path.display())))?;
-    let payload: Value =
-        serde_json::from_str(&raw).map_err(|err| Fail::Message(err.to_string()))?;
-    let speakers = payload
-        .get("speakers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let manifest_name = manifest_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("reunion.json");
-    say(&format!(
-        "transcribiendo {manifest_name} hablantes={}",
-        speakers.len()
-    ));
+    let manifest = Manifest::parse(&raw).map_err(|err| {
+        Fail::Message(format!(
+            "{} no es un manifiesto: {err}",
+            manifest_path.display()
+        ))
+    })?;
+    let name = file_name(manifest_path).unwrap_or_else(|| "reunion.json".to_string());
+    info!(reunion = %name, hablantes = manifest.speakers.len(), "transcribiendo");
     let parent = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let lines = transcribe_speakers(parent, &speakers)?;
-    let text = transcription::render_transcript(&lines);
-    let transcript_path = posted_dir()?.join(format!("{manifest_name}.txt"));
+    let lines = transcribe_speakers(parent, &manifest)?;
+    let text = transcript::render_transcript(&lines);
     let body = if text.is_empty() {
         String::new()
     } else {
         format!("{text}\n")
     };
-    fs::write(&transcript_path, body).map_err(|err| Fail::Message(err.to_string()))?;
+    fs::write(dirs.posted.join(format!("{name}.txt")), body)?;
     if text.is_empty() {
-        mark(manifest_name, "vacio", "")?;
-        say(&format!("sin texto en {manifest_name}"));
+        dirs.mark(&name, &Outcome::Empty)?;
+        info!(reunion = %name, "sin texto");
         return Ok(());
     }
-    let where_ = channel_label(client)?;
-    let filename = Path::new(manifest_name)
-        .with_extension("txt")
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("reunion.txt")
-        .to_string();
-    let ids = post_snapshot(client, &text, &filename)?;
-    mark(manifest_name, "publicado", &ids.join(" "))?;
-    say(&format!("publicado en {where_}: {text}"));
+    let channel = discord.channel_label()?;
+    let attachment = Path::new(&name).with_extension("txt");
+    let attachment = attachment.to_str().unwrap_or("reunion.txt");
+    let ids = discord.post_snapshot(&text, attachment, &name)?;
+    dirs.mark(&name, &Outcome::Published(ids.clone()))?;
+    info!(reunion = %name, canal = %channel, caracteres = text.chars().count(), mensajes = ids.len(), "publicado");
     Ok(())
 }
 
-fn transcribe_speakers(dir: &Path, speakers: &[Value]) -> Result<Vec<(u64, String, String)>, Fail> {
-    if speakers.is_empty() {
+fn transcribe_speakers(dir: &Path, manifest: &Manifest) -> Result<Vec<Line>, Fail> {
+    if manifest.speakers.is_empty() {
         return Ok(Vec::new());
     }
-    let (model_path, vad_path) = ensure_models()?;
-    say(&format!(
-        "modelo whisper small idioma=es device={}",
-        device_name()
-    ));
-    let mut parameters = WhisperContextParameters::default();
-    parameters.use_gpu = cfg!(feature = "cuda");
+    let model_path = ensure_model(&WHISPER)?;
+    let vad_path = ensure_model(&VAD)?;
+    info!(
+        modelo = WHISPER.label,
+        idioma = "es",
+        dispositivo = if cfg!(feature = "cuda") {
+            "cuda"
+        } else {
+            "cpu"
+        },
+        "cargando whisper"
+    );
+    let parameters = WhisperContextParameters {
+        use_gpu: cfg!(feature = "cuda"),
+        ..WhisperContextParameters::default()
+    };
     let context = WhisperContext::new_with_params(&model_path, parameters)
         .map_err(|err| Fail::Message(format!("no pude cargar whisper: {err}")))?;
     let mut lines = Vec::new();
-    for speaker in speakers {
-        let wav_name = speaker
-            .get("wav")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Fail::Message("el manifiesto no trae wav".into()))?;
-        let name = speaker
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("hablante");
-        let ranges = read_ranges(speaker.get("ranges"))?;
-        let audio = load_wav(&dir.join(wav_name))?;
+    for speaker in &manifest.speakers {
+        let name = if speaker.name.is_empty() {
+            "hablante"
+        } else {
+            speaker.name.as_str()
+        };
+        let audio = load_wav(&dir.join(&speaker.wav))?;
         if audio.is_empty() {
             continue;
         }
         let mut state = context
             .create_state()
             .map_err(|err| Fail::Message(err.to_string()))?;
-        let params = whisper_params(&vad_path)?;
         state
-            .full(params, &audio)
+            .full(whisper_params(&vad_path)?, &audio)
             .map_err(|err| Fail::Message(format!("whisper: {err}")))?;
         for segment in state.as_iter() {
             let text = segment.to_string();
@@ -362,9 +425,14 @@ fn transcribe_speakers(dir: &Path, speakers: &[Value]) -> Result<Vec<(u64, Strin
             if text.is_empty() {
                 continue;
             }
-            let stamp =
-                transcription::meeting_ms(&ranges, segment.start_timestamp() as f64 / 100.0);
-            lines.push((stamp, name.to_string(), text.to_string()));
+            lines.push(Line {
+                at_ms: transcript::meeting_ms(
+                    &speaker.ranges,
+                    segment.start_timestamp() as f64 / 100.0,
+                ),
+                speaker: name.to_string(),
+                text: text.to_string(),
+            });
         }
     }
     Ok(lines)
@@ -389,7 +457,7 @@ fn whisper_params(vad_path: &Path) -> Result<FullParams<'_, '_>, Fail> {
     params.set_print_timestamps(false);
     let vad = vad_path
         .to_str()
-        .ok_or_else(|| Fail::Message("ruta del vad no es utf-8".into()))?;
+        .ok_or_else(|| Fail::Message("la ruta del vad no es utf-8".into()))?;
     params.set_vad_model_path(Some(vad));
     let mut vad_params = WhisperVadParams::new();
     vad_params.set_threshold(0.5);
@@ -399,33 +467,6 @@ fn whisper_params(vad_path: &Path) -> Result<FullParams<'_, '_>, Fail> {
     params.set_vad_params(vad_params);
     params.enable_vad(true);
     Ok(params)
-}
-
-fn read_ranges(value: Option<&Value>) -> Result<Vec<(u64, u32)>, Fail> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let list = value
-        .as_array()
-        .ok_or_else(|| Fail::Message("ranges no es una lista".into()))?;
-    let mut ranges = Vec::new();
-    for item in list {
-        let pair = item
-            .as_array()
-            .ok_or_else(|| Fail::Message("un rango no es un par".into()))?;
-        if pair.len() != 2 {
-            return Err(Fail::Message("un rango no es un par".into()));
-        }
-        let start = pair[0]
-            .as_u64()
-            .ok_or_else(|| Fail::Message("rango inválido".into()))?;
-        let frames = pair[1]
-            .as_u64()
-            .ok_or_else(|| Fail::Message("rango inválido".into()))?;
-        let frames = u32::try_from(frames).map_err(|_| Fail::Message("rango inválido".into()))?;
-        ranges.push((start, frames));
-    }
-    Ok(ranges)
 }
 
 fn load_wav(path: &Path) -> Result<Vec<f32>, Fail> {
@@ -439,135 +480,209 @@ fn load_wav(path: &Path) -> Result<Vec<f32>, Fail> {
         .samples::<i16>()
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| Fail::Message(err.to_string()))?;
-    Ok(transcription::decimate_to_16k(&samples, spec.sample_rate))
+    Ok(transcript::decimate_to_16k(&samples, spec.sample_rate))
 }
 
-fn ensure_models() -> Result<(PathBuf, PathBuf), Fail> {
-    let whisper = if let Ok(path) = env::var("WHISPER_MODEL") {
-        PathBuf::from(path)
-    } else {
-        let path = cache_dir()?.join("ggml-small.bin");
-        download(&path, WHISPER_URL, 400_000_000, "whisper small")?;
-        path
-    };
-    let vad = if let Ok(path) = env::var("WHISPER_VAD_MODEL") {
-        PathBuf::from(path)
-    } else {
-        let path = cache_dir()?.join("ggml-silero-v6.2.0.bin");
-        download(&path, VAD_URL, 100_000, "vad")?;
-        path
-    };
-    if !whisper.is_file() {
-        return Err(Fail::Message(format!(
-            "no está el modelo {}",
-            whisper.display()
-        )));
-    }
-    if !vad.is_file() {
-        return Err(Fail::Message(format!("no está el vad {}", vad.display())));
-    }
-    Ok((whisper, vad))
-}
-
-fn download(dest: &Path, url: &str, min_bytes: u64, label: &str) -> Result<(), Fail> {
-    if let Ok(meta) = fs::metadata(dest) {
-        if meta.len() >= min_bytes {
-            return Ok(());
+fn ensure_model(model: &Model) -> Result<PathBuf, Fail> {
+    if let Ok(path) = env::var(model.env) {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            return Err(Fail::Message(format!(
+                "{} apunta a {}, que no existe",
+                model.env,
+                path.display()
+            )));
         }
+        return Ok(path);
     }
-    say(&format!("descargando {label}"));
+    let path = config::cache_dir(&Process)?.join(model.file);
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() == model.size) {
+        return Ok(path);
+    }
+    download(model, &path)?;
+    Ok(path)
+}
+
+struct Hashing<W> {
+    inner: W,
+    hasher: Sha256,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Hashing<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.bytes += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn download(model: &Model, dest: &Path) -> Result<(), Fail> {
+    info!(modelo = model.label, "descargando");
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|err| Fail::Message(err.to_string()))?;
+        fs::create_dir_all(parent)?;
     }
     let client = http_client(Duration::from_secs(30 * 60))?;
     let mut response = client
-        .get(url)
+        .get(model.url)
         .send()
-        .map_err(|err| Fail::Message(format!("no pude descargar {label}: {err}")))?;
+        .map_err(|err| Fail::Message(format!("no pude descargar {}: {err}", model.label)))?;
     if !response.status().is_success() {
         return Err(Fail::Message(format!(
-            "descarga de {label} respondió {}",
+            "la descarga de {} respondió {}",
+            model.label,
             response.status()
         )));
     }
     let tmp = dest.with_extension("part");
-    let mut file = File::create(&tmp).map_err(|err| Fail::Message(err.to_string()))?;
-    copy(&mut response, &mut file).map_err(|err| Fail::Message(err.to_string()))?;
-    file.sync_all()
-        .map_err(|err| Fail::Message(err.to_string()))?;
-    let len = file
-        .metadata()
-        .map_err(|err| Fail::Message(err.to_string()))?
-        .len();
-    drop(file);
-    if len < min_bytes {
+    let mut sink = Hashing {
+        inner: File::create(&tmp)?,
+        hasher: Sha256::new(),
+        bytes: 0,
+    };
+    io::copy(&mut response, &mut sink)?;
+    sink.inner.sync_all()?;
+    let digest = format!("{:x}", sink.hasher.finalize());
+    if sink.bytes != model.size || digest != model.sha256 {
         let _ = fs::remove_file(&tmp);
         return Err(Fail::Message(format!(
-            "descarga incompleta de {}",
-            dest.display()
+            "la descarga de {} no coincide: {} bytes, sha256 {digest}",
+            model.label, sink.bytes
         )));
     }
-    fs::rename(&tmp, dest).map_err(|err| Fail::Message(err.to_string()))?;
+    fs::rename(&tmp, dest)?;
     Ok(())
 }
 
 fn http_client(timeout: Duration) -> Result<Client, Fail> {
     Client::builder()
         .timeout(timeout)
-        .user_agent("transcription (0.1)")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|err| Fail::Message(err.to_string()))
 }
 
-fn token() -> Result<String, Fail> {
-    env::var("DISCORD_TOKEN").map_err(|_| Fail::Message("falta DISCORD_TOKEN".into()))
+struct Discord {
+    client: Client,
+    token: String,
+    channel: u64,
 }
 
-fn channel_id() -> Result<String, Fail> {
-    env::var("DISCORD_TEXT_CHANNEL_ID")
-        .map_err(|_| Fail::Message("falta DISCORD_TEXT_CHANNEL_ID".into()))
-}
-
-fn discord_request(
-    client: &Client,
-    method: reqwest::Method,
-    url: &str,
-    payload: Option<Value>,
-) -> Result<Value, Fail> {
-    let token = token()?;
-    let mut request = client
-        .request(method, url)
-        .header("Authorization", format!("Bot {token}"))
-        .header("User-Agent", "transcription (0.1)");
-    if let Some(payload) = payload {
-        request = request
-            .header("Content-Type", "application/json")
-            .body(payload.to_string());
+impl Discord {
+    fn from_env() -> Result<Self, Fail> {
+        Ok(Self {
+            client: http_client(Duration::from_secs(30))?,
+            token: config::required(&Process, "DISCORD_TOKEN")?,
+            channel: config::required_id(&Process, "DISCORD_TEXT_CHANNEL_ID")?,
+        })
     }
-    let response = request
-        .send()
-        .map_err(|err| Fail::Message(err.to_string()))?;
-    read_discord(response)
-}
 
-fn read_discord(response: Response) -> Result<Value, Fail> {
-    let status = response.status();
-    let raw = response.text().unwrap_or_default();
-    if !status.is_success() {
-        let detail = redact_text(&truncate_chars(&raw, 400));
-        return Err(Fail::Discord {
-            code: status.as_u16(),
-            detail,
-        });
+    fn call(&self, build: impl Fn(&Client) -> Result<RequestBuilder, Fail>) -> Result<Value, Fail> {
+        let mut attempt = 0;
+        loop {
+            let request =
+                build(&self.client)?.header("Authorization", format!("Bot {}", self.token));
+            let (status, retry_after, body) = match request.send() {
+                Ok(response) => {
+                    let status = response.status();
+                    let retry_after = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    let body = response.text().unwrap_or_default();
+                    if status.is_success() {
+                        if body.is_empty() {
+                            return Ok(json!({}));
+                        }
+                        return serde_json::from_str(&body)
+                            .map_err(|err| Fail::Message(err.to_string()));
+                    }
+                    (Some(status.as_u16()), retry_after, body)
+                }
+                Err(err) => (None, None, err.to_string()),
+            };
+            let detail = discord::redact(&body.chars().take(400).collect::<String>(), &self.token);
+            let Some(delay) = retry::discord_delay(status, retry_after.as_deref(), &body, attempt)
+            else {
+                return Err(match status {
+                    Some(code) => Fail::Discord { code, detail },
+                    None => Fail::Message(detail),
+                });
+            };
+            warn!(
+                estado = status.unwrap_or(0),
+                reintento_en_ms = delay.as_millis() as u64,
+                "Discord no respondió bien: {detail}"
+            );
+            thread::sleep(delay);
+            attempt += 1;
+        }
     }
-    if raw.is_empty() {
-        return Ok(serde_json::json!({}));
-    }
-    serde_json::from_str(&raw).map_err(|err| Fail::Message(err.to_string()))
-}
 
-fn truncate_chars(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
+    fn messages_url(&self) -> String {
+        format!("{API}/channels/{}/messages", self.channel)
+    }
+
+    fn channel_label(&self) -> Result<String, Fail> {
+        let url = format!("{API}/channels/{}", self.channel);
+        let body = self.call(|client| Ok(client.get(&url)))?;
+        let name = body
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| self.channel.to_string());
+        Ok(format!("#{name}"))
+    }
+
+    fn post_text(&self, text: &str, key: &str) -> Result<Vec<String>, Fail> {
+        let url = self.messages_url();
+        let mut ids = Vec::new();
+        for (part, chunk) in discord::chunks(text, MESSAGE_LIMIT).into_iter().enumerate() {
+            let payload = json!({
+                "content": chunk,
+                "nonce": discord::nonce(key, part),
+                "enforce_nonce": true,
+            });
+            let body = self.call(|client| Ok(client.post(&url).json(&payload)))?;
+            ids.push(message_id(&body));
+        }
+        Ok(ids)
+    }
+
+    fn post_snapshot(&self, text: &str, filename: &str, key: &str) -> Result<Vec<String>, Fail> {
+        if text.chars().count() <= MESSAGE_LIMIT {
+            return self.post_text(text, key);
+        }
+        let url = self.messages_url();
+        let payload = json!({
+            "content": "Transcripción de la reunión",
+            "nonce": discord::nonce(key, 0),
+            "enforce_nonce": true,
+            "attachments": [{ "id": 0, "filename": filename }],
+        })
+        .to_string();
+        let body = self.call(|client| {
+            let json_part = reqwest::blocking::multipart::Part::text(payload.clone())
+                .mime_str("application/json")
+                .map_err(|err| Fail::Message(err.to_string()))?;
+            let file_part = reqwest::blocking::multipart::Part::text(text.to_string())
+                .file_name(filename.to_string())
+                .mime_str("text/plain; charset=utf-8")
+                .map_err(|err| Fail::Message(err.to_string()))?;
+            let form = reqwest::blocking::multipart::Form::new()
+                .part("payload_json", json_part)
+                .part("files[0]", file_part);
+            Ok(client.post(&url).multipart(form))
+        })?;
+        Ok(vec![message_id(&body)])
+    }
 }
 
 fn message_id(body: &Value) -> String {
@@ -578,75 +693,113 @@ fn message_id(body: &Value) -> String {
     }
 }
 
-fn channel_label(client: &Client) -> Result<String, Fail> {
-    let channel = channel_id()?;
-    let body = discord_request(
-        client,
-        reqwest::Method::GET,
-        &format!("{API}/channels/{channel}"),
-        None,
-    )?;
-    let name = body
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(channel.as_str());
-    Ok(format!("#{name}"))
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
-fn post_text(client: &Client, text: &str) -> Result<Vec<String>, Fail> {
-    let channel = channel_id()?;
-    let mut ids = Vec::new();
-    for chunk in transcription::chunks(text, 2000) {
-        let body = discord_request(
-            client,
-            reqwest::Method::POST,
-            &format!("{API}/channels/{channel}/messages"),
-            Some(serde_json::json!({ "content": chunk })),
-        )?;
-        ids.push(message_id(&body));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
     }
-    Ok(ids)
-}
 
-fn post_snapshot(client: &Client, text: &str, filename: &str) -> Result<Vec<String>, Fail> {
-    if text.chars().count() <= 2000 {
-        post_text(client, text)
-    } else {
-        post_attachment(client, text, filename)
+    #[test]
+    fn parses_each_command() {
+        assert_eq!(parse_command(args(&["watch"])), Some(Command::Watch));
+        assert_eq!(
+            parse_command(args(&["once", "r.json"])),
+            Some(Command::Once(PathBuf::from("r.json")))
+        );
+        assert_eq!(
+            parse_command(args(&["send", "--mark", "m", "--text", "hola"])),
+            Some(Command::Send {
+                mark: "m".into(),
+                text: Some("hola".into())
+            })
+        );
+        assert_eq!(
+            parse_command(args(&["send", "--text", ""])),
+            Some(Command::Send {
+                mark: String::new(),
+                text: None
+            })
+        );
     }
-}
 
-fn post_attachment(client: &Client, text: &str, filename: &str) -> Result<Vec<String>, Fail> {
-    let token = token()?;
-    let channel = channel_id()?;
-    let payload = serde_json::json!({
-        "content": "Transcripción de la reunión",
-        "attachments": [{ "id": 0, "filename": filename }],
-    });
-    let json_part = reqwest::blocking::multipart::Part::text(payload.to_string())
-        .mime_str("application/json")
-        .map_err(|err| Fail::Message(err.to_string()))?;
-    let file_part = reqwest::blocking::multipart::Part::text(text.to_string())
-        .file_name(filename.to_string())
-        .mime_str("text/plain; charset=utf-8")
-        .map_err(|err| Fail::Message(err.to_string()))?;
-    let form = reqwest::blocking::multipart::Form::new()
-        .part("payload_json", json_part)
-        .part("files[0]", file_part);
-    let response = client
-        .post(format!("{API}/channels/{channel}/messages"))
-        .header("Authorization", format!("Bot {token}"))
-        .header("User-Agent", "transcription (0.1)")
-        .multipart(form)
-        .send()
-        .map_err(|err| Fail::Message(err.to_string()))?;
-    let body = read_discord(response)?;
-    Ok(vec![message_id(&body)])
-}
+    #[test]
+    fn rejects_bad_usage() {
+        assert_eq!(parse_command(args(&[])), None);
+        assert_eq!(parse_command(args(&["watch", "extra"])), None);
+        assert_eq!(parse_command(args(&["once"])), None);
+        assert_eq!(parse_command(args(&["send", "--mark"])), None);
+        assert_eq!(parse_command(args(&["send", "--otro"])), None);
+        assert_eq!(parse_command(args(&["borrar"])), None);
+    }
 
-fn mark(name: &str, status: &str, extra: &str) -> Result<(), Fail> {
-    let path = marker_path(name)?;
-    fs::write(path, transcription::marker_body(status, extra))
-        .map_err(|err| Fail::Message(err.to_string()))
+    #[test]
+    fn retention_deletes_only_settled_meetings_past_the_window() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            recordings: root.path().join("rec"),
+            posted: root.path().join("posted"),
+        };
+        fs::create_dir_all(&dirs.recordings).unwrap();
+        fs::create_dir_all(&dirs.posted).unwrap();
+        let touch = |dir: &Path, name: &str| fs::write(dir.join(name), "x").unwrap();
+        touch(&dirs.recordings, "reunion-100.json");
+        touch(&dirs.recordings, "reunion-100-1.wav");
+        touch(&dirs.recordings, "reunion-200.json");
+        touch(&dirs.recordings, "reunion-200-1.wav");
+        touch(&dirs.recordings, ".reunion-300-1.wav.part");
+        touch(&dirs.recordings, "notas.txt");
+        let fresh = unix_secs();
+        touch(&dirs.recordings, &format!("reunion-{fresh}.json"));
+        dirs.mark("reunion-100.json", &Outcome::Empty).unwrap();
+        dirs.mark(&format!("reunion-{fresh}.json"), &Outcome::Empty)
+            .unwrap();
+        touch(&dirs.posted, "reunion-100.json.txt");
+        touch(&dirs.posted, "reunion-200.json.txt");
+        touch(&dirs.posted, "standup.txt");
+
+        sweep(&dirs, 1);
+
+        let mut left: Vec<_> = list_dir(&dirs.recordings)
+            .iter()
+            .filter_map(|path| file_name(path))
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "notas.txt".to_string(),
+                format!("reunion-{fresh}.json"),
+                "reunion-200-1.wav".to_string(),
+                "reunion-200.json".to_string(),
+            ]
+        );
+        assert!(!dirs.posted.join("reunion-100.json.txt").exists());
+        assert!(dirs.posted.join("reunion-200.json.txt").exists());
+        assert!(dirs.posted.join("standup.txt").exists());
+        assert!(dirs.marker("reunion-100.json").exists());
+    }
+
+    #[test]
+    fn hashing_writer_counts_and_hashes_what_it_writes() {
+        let mut sink = Hashing {
+            inner: Vec::new(),
+            hasher: Sha256::new(),
+            bytes: 0,
+        };
+        sink.write_all(b"abc").unwrap();
+        assert_eq!(sink.bytes, 3);
+        assert_eq!(
+            format!("{:x}", sink.hasher.finalize()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }

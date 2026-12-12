@@ -11,17 +11,24 @@ path = "src/lib.rs"
 [features]
 default = ["bot"]
 bot = ["dep:serenity", "dep:songbird", "dep:tokio"]
-transcribe = ["dep:whisper-rs", "dep:reqwest"]
+transcribe = ["dep:whisper-rs", "dep:reqwest", "dep:sha2"]
 cuda = ["transcribe", "whisper-rs/cuda"]
 
 [dependencies]
 hound = "3.5"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache"], optional = true }
 songbird = { version = "0.6", default-features = true, features = ["receive"], optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"], optional = true }
 whisper-rs = { version = "0.16", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls-webpki-roots"], optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls-webpki-roots"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [[bin]]
 name = "transcription-bot"
