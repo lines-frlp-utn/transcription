@@ -4,20 +4,33 @@ Graba el canal de voz General de Discord, transcribe la reunión en español y p
 
 ## Sistema
 
-```mermaid
-flowchart TD
-    entrada["Alguien entra a General"] --> graba["transcription-bot entra y graba"]
-    graba --> sigue["Sigue grabando mientras quede alguien"]
-    sigue --> vacio["Sale la última persona"]
-    vacio --> archivos["Guarda un wav por hablante y reunion-unix.json"]
-    archivos --> watch["transcribe encuentra el manifiesto"]
-    watch --> whisper["Whisper small en español"]
-    whisper --> suelta["Suelta Whisper"]
-    suelta --> publica["Publica el texto en el canal"]
-    publica --> marca["Deja una marca y no lo publica de nuevo"]
+```text
+      Alguien entra a General
+                 |
+                 v
++----------------------------------+
+| transcription-bot                |
+| graba mientras quede alguien     |
+| al vaciarse, un wav por hablante |
+| y reunion-<unix>.json            |
++----------------------------------+
+                 |
+                 | RECORDINGS_DIR
+                 v
++----------------------------------+
+| transcribe                       |
+| Whisper small, en español        |
+| suelta el modelo                 |
++----------------------------------+
+                 |
+                 v
++----------------------------------+
+| canal de texto                   |
+| una sola vez                     |
++----------------------------------+
 ```
 
-El bot y `transcribe` son dos procesos. Comparten `RECORDINGS_DIR`.
+`transcription-bot` y `transcribe` son dos procesos. El manifiesto en `RECORDINGS_DIR` es el único paso entre los dos.
 
 ## Configuración
 
