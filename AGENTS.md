@@ -6,7 +6,21 @@ Este repo graba una llamada de Discord, la transcribe en español y publica el t
 
 - `src/main.rs` entra al canal de voz General cuando hay alguien, graba, y al vaciarse el canal guarda un wav por hablante y un manifiesto `reunion-<unix>.json`.
 - `transcribe` mira esos manifiestos, corre Whisper small en español y publica en el canal de texto.
-- Las dos partes tienen que usar el mismo `RECORDINGS_DIR`. El bot cae en `recordings`. `transcribe` cae en `~/transcription/recordings`.
+- Las dos partes leen el mismo `RECORDINGS_DIR`. Sin esa variable, las dos usan `~/transcription/recordings`.
+- `src/lib.rs` tiene lo que comparten: el manifiesto tipado, la configuración, la captura a disco, la política de reintentos y la retención. La lógica que se pueda testear sin Discord va ahí, con sus tests.
+
+## Verificación
+
+Antes de abrir un PR, corré lo mismo que el CI:
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --no-default-features --features transcribe -- -D warnings
+cargo test --locked
+cargo test --locked --no-default-features --features transcribe
+python3 scripts/no_comments.py --self-test && python3 scripts/no_comments.py
+```
 
 ## Código
 
@@ -32,4 +46,4 @@ El vaciado de General escribe el manifiesto que lee transcribe.
 
 ## Límites del producto
 
-Un vaciado de General es una corrida: guardar, transcribir, descargar Whisper, limpiar, publicar. Un modelo a la vez, dentro de 8 GB. Whisper small con el idioma fijado en español. La pasada de limpieza edita y extrae. La publicación en el canal dedicado es el resultado.
+Un vaciado de General es una corrida: guardar, descargar Whisper si falta, transcribir, publicar. Un modelo a la vez, dentro de 8 GB. Whisper small con el idioma fijado en español. La publicación en el canal dedicado es el resultado.
