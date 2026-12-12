@@ -4,17 +4,10 @@ features = ["bot", "transcribe"]
 [advisories]
 version = 2
 ignore = [
-    { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102, via rustls 0.22 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102, via rustls 0.22 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102, via rustls 0.22 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102, via rustls 0.22 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0346", reason = "rustls 0.22, via tokio-tungstenite 0.21 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0349", reason = "rustls 0.22, via tokio-tungstenite 0.21 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0207", reason = "libcrux-sha3 0.0.8, via davey de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0208", reason = "libcrux-sha3 0.0.8, via davey de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0212", reason = "libcrux-secrets 0.0.5, via davey de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4, dependencia directa de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
-    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102, via rustls 0.22 de serenity 0.12. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5, via p256 de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1, via davey de songbird 0.6. serenity 0.12.5 y songbird 0.6.1 son las últimas versiones" },
 ]
