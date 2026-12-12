@@ -3,20 +3,22 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tracing::{error, info, warn};
-use transcription::config::{self, ConfigError, Process};
+use transcription::config::{self, ConfigError, Process, Source};
 use transcription::discord::{self, MESSAGE_LIMIT};
 use transcription::manifest::{self, Manifest, Outcome};
 use transcription::retention;
 use transcription::retry;
-use transcription::transcript::{self, Line};
+use transcription::transcript::{self, Line, TRAMO_MAXIMO};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadParams,
 };
@@ -31,6 +33,10 @@ const POLL: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 const HEARTBEAT: &str = ".heartbeat";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+const MARGEN_DEL_TURNO: Duration = Duration::from_secs(10);
+const TRAMO_SONDEO: Duration = Duration::from_millis(50);
+const DEVOLUCION_PLAZO: Duration = Duration::from_secs(10);
+const MUESTRAS_POR_SEGUNDO: u32 = 16_000;
 
 struct Model {
     label: &'static str,
@@ -42,12 +48,12 @@ struct Model {
 }
 
 const WHISPER: Model = Model {
-    label: "whisper small",
+    label: "whisper large-v3-turbo",
     env: "WHISPER_MODEL",
-    file: "ggml-small.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
-    size: 487_601_967,
-    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    file: "ggml-large-v3-turbo.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+    size: 1_624_555_275,
+    sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
 };
 
 const VAD: Model = Model {
@@ -87,6 +93,7 @@ impl Fail {
 enum Command {
     Watch,
     Once(PathBuf),
+    Tramo(PathBuf),
     Send { mark: String, text: Option<String> },
 }
 
@@ -95,6 +102,7 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Option<Command> {
     let command = match args.next()?.as_str() {
         "watch" => Command::Watch,
         "once" => Command::Once(PathBuf::from(args.next()?)),
+        "tramo" => Command::Tramo(PathBuf::from(args.next()?)),
         "send" => {
             let mut mark = String::new();
             let mut text = None;
@@ -114,16 +122,21 @@ fn parse_command(args: impl IntoIterator<Item = String>) -> Option<Command> {
 
 fn main() -> ExitCode {
     config::load_env_files();
-    transcription::init_logging();
     let Some(command) = parse_command(env::args().skip(1)) else {
         eprintln!(
-            "uso: transcribe watch | once <manifiesto> | send [--mark NOMBRE] [--text TEXTO]"
+            "uso: transcribe watch | once <manifiesto> | tramo <wav16k> | send [--mark NOMBRE] [--text TEXTO]"
         );
         return ExitCode::from(2);
     };
+    if matches!(command, Command::Tramo(_)) {
+        transcription::init_logging_to_stderr();
+    } else {
+        transcription::init_logging();
+    }
     let result = match command {
         Command::Watch => watch(),
         Command::Once(path) => once(&path),
+        Command::Tramo(path) => transcribe_tramo(&path),
         Command::Send { mark, text } => {
             let text = match text {
                 Some(text) => text,
@@ -389,12 +402,21 @@ fn publish_meeting(discord: &Discord, dirs: &Dirs, manifest_path: &Path) -> Resu
     Ok(())
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct Segmento {
+    inicio_cs: i64,
+    texto: String,
+}
+
 fn transcribe_speakers(dir: &Path, manifest: &Manifest) -> Result<Vec<Line>, Fail> {
     if manifest.speakers.is_empty() {
         return Ok(Vec::new());
     }
-    let model_path = ensure_model(&WHISPER)?;
-    let vad_path = ensure_model(&VAD)?;
+    let modelos = [
+        (WHISPER.env, ensure_model(&WHISPER)?),
+        (VAD.env, ensure_model(&VAD)?),
+    ];
+    let turnero = ClienteTurnero::from_env()?;
     info!(
         modelo = WHISPER.label,
         idioma = "es",
@@ -403,14 +425,10 @@ fn transcribe_speakers(dir: &Path, manifest: &Manifest) -> Result<Vec<Line>, Fai
         } else {
             "cpu"
         },
-        "cargando whisper"
+        turnero = turnero.is_some(),
+        "transcribiendo de a tramos"
     );
-    let parameters = WhisperContextParameters {
-        use_gpu: cfg!(feature = "cuda"),
-        ..WhisperContextParameters::default()
-    };
-    let context = WhisperContext::new_with_params(&model_path, parameters)
-        .map_err(|err| Fail::Message(format!("no pude cargar whisper: {err}")))?;
+    let wav = Temporal(env::temp_dir().join(format!("transcribe-{}-tramo.wav", process::id())));
     let mut lines = Vec::new();
     for speaker in &manifest.speakers {
         let name = if speaker.name.is_empty() {
@@ -419,32 +437,238 @@ fn transcribe_speakers(dir: &Path, manifest: &Manifest) -> Result<Vec<Line>, Fai
             speaker.name.as_str()
         };
         let audio = load_wav(&dir.join(&speaker.wav))?;
-        if audio.is_empty() {
-            continue;
-        }
-        let mut state = context
-            .create_state()
-            .map_err(|err| Fail::Message(err.to_string()))?;
-        state
-            .full(whisper_params(&vad_path)?, &audio)
-            .map_err(|err| Fail::Message(format!("whisper: {err}")))?;
-        for segment in state.as_iter() {
-            let text = segment.to_string();
-            let text = text.trim();
-            if text.is_empty() {
-                continue;
+        let cortes = transcript::tramos(&speaker.ranges, audio.len(), TRAMO_MAXIMO);
+        for (numero, tramo) in cortes.iter().enumerate() {
+            write_wav_16k(&wav.0, &audio[tramo.desde..tramo.hasta])?;
+            let inicio = Instant::now();
+            let segmentos = {
+                let turno = turnero.as_ref().map(ClienteTurnero::pedir).transpose()?;
+                correr_tramo(&wav.0, &modelos, turno.as_ref().map(|turno| turno.plazo))?
+            };
+            info!(
+                hablante = name,
+                tramo = numero + 1,
+                tramos = cortes.len(),
+                segundos = (tramo.hasta - tramo.desde) as u32 / MUESTRAS_POR_SEGUNDO,
+                demora_ms = inicio.elapsed().as_millis() as u64,
+                "tramo transcripto"
+            );
+            let desde_s = tramo.desde as f64 / f64::from(MUESTRAS_POR_SEGUNDO);
+            for segmento in segmentos {
+                lines.push(Line {
+                    at_ms: transcript::meeting_ms(
+                        &speaker.ranges,
+                        desde_s + segmento.inicio_cs as f64 / 100.0,
+                    ),
+                    speaker: name.to_string(),
+                    text: segmento.texto,
+                });
             }
-            lines.push(Line {
-                at_ms: transcript::meeting_ms(
-                    &speaker.ranges,
-                    segment.start_timestamp() as f64 / 100.0,
-                ),
-                speaker: name.to_string(),
-                text: text.to_string(),
-            });
         }
     }
     Ok(lines)
+}
+
+struct Temporal(PathBuf);
+
+impl Drop for Temporal {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_wav_16k(path: &Path, audio: &[f32]) -> Result<(), Fail> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: MUESTRAS_POR_SEGUNDO,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let fail =
+        |err: hound::Error| Fail::Message(format!("no pude escribir {}: {err}", path.display()));
+    let mut writer = hound::WavWriter::create(path, spec).map_err(fail)?;
+    for sample in audio {
+        let sample = (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+        writer.write_sample(sample).map_err(fail)?;
+    }
+    writer.finalize().map_err(fail)
+}
+
+fn correr_tramo(
+    wav: &Path,
+    modelos: &[(&str, PathBuf)],
+    plazo: Option<Duration>,
+) -> Result<Vec<Segmento>, Fail> {
+    let mut hijo = process::Command::new(env::current_exe()?)
+        .arg("tramo")
+        .arg(wav)
+        .envs(modelos.iter().map(|(name, path)| (name, path)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let salida = hijo
+        .stdout
+        .take()
+        .ok_or_else(|| Fail::Message("el tramo no tiene stdout".into()))?;
+    let lector = thread::spawn(move || io::read_to_string(salida));
+    let limite = plazo.map(|plazo| (Instant::now() + plazo, plazo));
+    let estado = loop {
+        if let Some(estado) = hijo.try_wait()? {
+            break estado;
+        }
+        if let Some((_, plazo)) = limite.filter(|(limite, _)| Instant::now() >= *limite) {
+            let _ = hijo.kill();
+            let _ = hijo.wait();
+            return Err(Fail::Message(format!(
+                "whisper no terminó el tramo en {} s",
+                plazo.as_secs()
+            )));
+        }
+        thread::sleep(TRAMO_SONDEO);
+    };
+    let texto = lector
+        .join()
+        .map_err(|_| Fail::Message("no pude leer la salida del tramo".into()))??;
+    if !estado.success() {
+        return Err(Fail::Message(format!(
+            "el tramo de whisper falló: {estado}"
+        )));
+    }
+    texto
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).map_err(|err| {
+                Fail::Message(format!("el tramo devolvió algo que no es json: {err}"))
+            })
+        })
+        .collect()
+}
+
+fn transcribe_tramo(path: &Path) -> Result<(), Fail> {
+    let model_path = ensure_model(&WHISPER)?;
+    let vad_path = ensure_model(&VAD)?;
+    let audio = load_wav(path)?;
+    let parameters = WhisperContextParameters {
+        use_gpu: cfg!(feature = "cuda"),
+        ..WhisperContextParameters::default()
+    };
+    let context = WhisperContext::new_with_params(&model_path, parameters)
+        .map_err(|err| Fail::Message(format!("no pude cargar whisper: {err}")))?;
+    let mut state = context
+        .create_state()
+        .map_err(|err| Fail::Message(err.to_string()))?;
+    state
+        .full(whisper_params(&vad_path)?, &audio)
+        .map_err(|err| Fail::Message(format!("whisper: {err}")))?;
+    let mut stdout = io::stdout().lock();
+    for segment in state.as_iter() {
+        let texto = segment.to_string();
+        let texto = texto.trim();
+        if texto.is_empty() {
+            continue;
+        }
+        let segmento = Segmento {
+            inicio_cs: segment.start_timestamp(),
+            texto: texto.to_string(),
+        };
+        serde_json::to_writer(&mut stdout, &segmento)
+            .map_err(|err| Fail::Message(err.to_string()))?;
+        writeln!(stdout)?;
+    }
+    stdout.flush()?;
+    Ok(())
+}
+
+struct ClienteTurnero {
+    client: Client,
+    url: String,
+}
+
+struct Turno<'a> {
+    turnero: &'a ClienteTurnero,
+    id: u64,
+    plazo: Duration,
+}
+
+impl ClienteTurnero {
+    fn from_env() -> Result<Option<Self>, Fail> {
+        let Some(url) = Process.get("TURNERO_URL") else {
+            return Ok(None);
+        };
+        let client = Client::builder()
+            .timeout(None)
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|err| Fail::Message(err.to_string()))?;
+        Ok(Some(Self {
+            client,
+            url: url.trim_end_matches('/').to_string(),
+        }))
+    }
+
+    fn pedir(&self) -> Result<Turno<'_>, Fail> {
+        let mut intento = 0;
+        loop {
+            let fallo = match self.client.post(format!("{}/turno", self.url)).send() {
+                Ok(response) if response.status().is_success() => {
+                    let body: Value = response.json().map_err(|err| {
+                        Fail::Message(format!("el turnero no devolvió json: {err}"))
+                    })?;
+                    let id = body
+                        .get("turno")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Fail::Message("el turnero no devolvió un turno".into()))?;
+                    let vence = body
+                        .get("vence_en_s")
+                        .and_then(Value::as_u64)
+                        .map(Duration::from_secs)
+                        .ok_or_else(|| Fail::Message("el turnero no dijo cuándo vence".into()))?;
+                    return Ok(Turno {
+                        turnero: self,
+                        id,
+                        plazo: vence.saturating_sub(MARGEN_DEL_TURNO),
+                    });
+                }
+                Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
+                    format!(
+                        "el turnero respondió 503: {}",
+                        response.text().unwrap_or_default()
+                    )
+                }
+                Ok(response) => {
+                    return Err(Fail::Message(format!(
+                        "el turnero respondió {}",
+                        response.status()
+                    )))
+                }
+                Err(err) => format!("el turnero no responde: {err}"),
+            };
+            let Some(delay) = retry::turno_delay(intento) else {
+                return Err(Fail::Message(fallo));
+            };
+            warn!(reintento_en_s = delay.as_secs(), "{fallo}");
+            thread::sleep(delay);
+            intento += 1;
+        }
+    }
+}
+
+impl Drop for Turno<'_> {
+    fn drop(&mut self) {
+        let url = format!("{}/turno/{}", self.turnero.url, self.id);
+        let result = self
+            .turnero
+            .client
+            .delete(&url)
+            .timeout(DEVOLUCION_PLAZO)
+            .send()
+            .and_then(|response| response.error_for_status());
+        if let Err(err) = result {
+            warn!(turno = self.id, "no pude devolver el turno: {err}");
+        }
+    }
 }
 
 fn whisper_params(vad_path: &Path) -> Result<FullParams<'_, '_>, Fail> {
@@ -741,6 +965,10 @@ mod tests {
             Some(Command::Once(PathBuf::from("r.json")))
         );
         assert_eq!(
+            parse_command(args(&["tramo", "t.wav"])),
+            Some(Command::Tramo(PathBuf::from("t.wav")))
+        );
+        assert_eq!(
             parse_command(args(&["send", "--mark", "m", "--text", "hola"])),
             Some(Command::Send {
                 mark: "m".into(),
@@ -761,6 +989,8 @@ mod tests {
         assert_eq!(parse_command(args(&[])), None);
         assert_eq!(parse_command(args(&["watch", "extra"])), None);
         assert_eq!(parse_command(args(&["once"])), None);
+        assert_eq!(parse_command(args(&["tramo"])), None);
+        assert_eq!(parse_command(args(&["tramo", "a.wav", "b.wav"])), None);
         assert_eq!(parse_command(args(&["send", "--mark"])), None);
         assert_eq!(parse_command(args(&["send", "--otro"])), None);
         assert_eq!(parse_command(args(&["borrar"])), None);

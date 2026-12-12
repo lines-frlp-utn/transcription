@@ -9,6 +9,7 @@ pub const DEFAULT_RETENTION_DAYS: u64 = 30;
 pub enum ConfigError {
     Missing(&'static str),
     NotANumber(&'static str),
+    Invalid(&'static str),
     NoHome,
 }
 
@@ -17,6 +18,7 @@ impl fmt::Display for ConfigError {
         match self {
             ConfigError::Missing(name) => write!(f, "falta {name}"),
             ConfigError::NotANumber(name) => write!(f, "{name} no es un número"),
+            ConfigError::Invalid(name) => write!(f, "{name} no es válido"),
             ConfigError::NoHome => write!(f, "falta HOME"),
         }
     }

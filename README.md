@@ -19,7 +19,7 @@ Graba el canal de voz General de Discord, transcribe la reunión en español y p
                  v
 +----------------------------------+
 | transcribe                       |
-| Whisper small, en español        |
+| Whisper large-v3-turbo, español  |
 | suelta el modelo                 |
 +----------------------------------+
                  |
@@ -41,9 +41,9 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-El `Dockerfile` tiene dos imágenes: `bot` (la que se construye por defecto) y `transcribe`. Las dos corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir. Si se corta la conexión de voz, guarda lo grabado y vuelve a entrar mientras haya gente.
+El `Dockerfile` tiene tres imágenes: `bot` (la que se construye por defecto), `transcribe` y `transcribe-cuda`. Todas corren con un usuario sin privilegios. `transcribe` declara un `HEALTHCHECK` que mira el heartbeat de `watch`. Al recibir SIGTERM, el bot cierra la grabación en curso y escribe el manifiesto antes de salir. Si se corta la conexión de voz, guarda lo grabado y vuelve a entrar mientras haya gente.
 
-Cada tag `vX.Y.Z` publica las dos imágenes en GHCR y crea la release con la sección correspondiente de [`CHANGELOG.md`](CHANGELOG.md).
+Cada tag `vX.Y.Z` publica las imágenes en GHCR y crea la release con la sección correspondiente de [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Captura
 
@@ -59,7 +59,7 @@ cargo run --release
 
 ## Transcripción
 
-`transcribe` es otro binario del mismo repo. Hace falta un compilador de C++, CMake y libclang, porque enlaza whisper.cpp. En la máquina con GPU se compila con CUDA. El modelo es Whisper small y el idioma va fijado en español. Cada reunión carga el modelo y lo suelta antes de publicar.
+`transcribe` es otro binario del mismo repo. Hace falta un compilador de C++, CMake y libclang, porque enlaza whisper.cpp. En la máquina con GPU se compila con CUDA. El modelo es Whisper large-v3-turbo (1,6 GB) y el idioma va fijado en español. Cada hablante se corta en tramos de hasta cinco minutos, en sus silencios. Cada tramo corre en un proceso hijo (`transcribe tramo`) que carga el modelo, transcribe y sale, así la VRAM queda libre entre tramos.
 
 ```bash
 cargo build --release --bin transcribe --no-default-features --features cuda
@@ -73,6 +73,18 @@ Sin CUDA, el mismo comando con `--features transcribe` corre en CPU. La imagen d
 Los modelos se bajan de una revisión fija de Hugging Face y se verifica su sha256 antes de usarlos.
 
 `watch` publica cada manifiesto nuevo una sola vez. Si Discord responde 429, espera lo que pide. Si falla la red o Discord da un 5xx, reintenta con backoff. Un 401 detiene `watch`, porque el token no sirve. Cualquier otra falla, 403 incluido, se reintenta hasta cinco veces con espera creciente. Después queda marcada como fallida y se avisa en el canal. Cada mensaje lleva un nonce, así un reintento no la publica dos veces.
+
+## GPU compartida con el chat
+
+En el servidor, Whisper y el chat de tics-agent comparten una RTX 3070 de 8 GB. El que reparte la GPU es [turnero](https://github.com/lines-frlp-utn/turnero), un servicio aparte. Con `TURNERO_URL=http://<host>:8007`, `transcribe` pide un turno antes de cada tramo y lo devuelve al terminar. Sin esa variable transcribe igual.
+
+En la máquina con GPU, `compose.gpu.yml` cambia `transcribe` por la imagen `transcribe-cuda`, le da la GPU y le pasa `TURNERO_URL`:
+
+```bash
+docker compose -f compose.yml -f compose.gpu.yml up -d --build
+```
+
+La imagen `transcribe-cuda` se compila para la arquitectura 86 (RTX 30xx). Para otra placa: `--build-arg CUDAARCHS=<arquitectura>`. Las variables están en [`.env.example`](.env.example).
 
 ## Datos y privacidad
 

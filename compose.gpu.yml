@@ -1,0 +1,17 @@
+services:
+  transcribe:
+    build:
+      context: .
+      target: transcribe-cuda
+    image: transcription-transcribe-cuda
+    environment:
+      TURNERO_URL: http://host.docker.internal:8007
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
