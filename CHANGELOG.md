@@ -15,6 +15,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y l
 
 ### Cambiado
 
+- `transcribe` publica siempre la minuta como adjunto `minuta-AAAA-MM-DD-HHMM.md`, con la hora de Argentina, en lugar de texto en el canal.
 - `transcribe` usa Whisper large-v3-turbo en lugar de small. El modelo pesa 1,6 GB y se baja la primera vez.
 - El bot escribe cada hablante a disco mientras graba, en lugar de guardar toda la reunión en memoria.
 - Una sola tarea sigue el estado del canal. Una salida y una entrada rápidas ya no pueden dejar al bot afuera con gente adentro.
@@ -28,6 +29,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y l
 
 ### Corregido
 
+- Las imágenes `bot` y `transcribe` no se armaban: la base no trae certificados y `apt` baja por HTTPS. Ahora los toma de la etapa de compilación.
 - `cargo build` en un clon limpio fallaba porque compilaba `transcribe` sin su feature.
 
 ## [0.1.0]
