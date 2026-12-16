@@ -2,6 +2,7 @@ pub mod capture;
 pub mod config;
 pub mod discord;
 pub mod manifest;
+pub mod minuta;
 pub mod retention;
 pub mod retry;
 pub mod transcript;
