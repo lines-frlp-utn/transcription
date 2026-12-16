@@ -25,7 +25,6 @@ use transcription::capture::{Finished, Recording};
 use transcription::config::{self, ConfigError, Process};
 use transcription::manifest::{Manifest, Speaker};
 
-const NOTICE: &str = "Estoy grabando esta llamada para transcribirla. La transcripción se publica en el canal de texto cuando el canal de voz queda vacío.";
 const RETRY_JOIN: Duration = Duration::from_secs(30);
 const NAME_LOOKUP: Duration = Duration::from_secs(3);
 
@@ -305,7 +304,7 @@ async fn follow(
     loop {
         let wish = *wishes.borrow_and_update();
         match action(wish, in_call) {
-            Action::Join => in_call = start_recording(&app, &voice, &http).await,
+            Action::Join => in_call = start_recording(&app, &voice).await,
             Action::Leave => {
                 stop_recording(&app, &voice, &http, &cache).await;
                 in_call = false;
@@ -340,7 +339,7 @@ async fn follow(
     }
 }
 
-async fn start_recording(app: &Arc<App>, voice: &Songbird, http: &Http) -> bool {
+async fn start_recording(app: &Arc<App>, voice: &Songbird) -> bool {
     *lock(&app.recording) = Some(Recording::new(app.recordings_dir.clone(), unix_secs()));
 
     {
@@ -371,9 +370,6 @@ async fn start_recording(app: &Arc<App>, voice: &Songbird, http: &Http) -> bool 
                 warn!("no pude silenciar el envío: {err}");
             }
             info!("entré a General y estoy grabando");
-            if let Err(err) = app.voice_channel_id.say(http, NOTICE).await {
-                warn!("no pude avisar en el chat del canal que estoy grabando: {err}");
-            }
             true
         }
         Err(err) => {

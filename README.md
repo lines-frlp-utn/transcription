@@ -49,8 +49,6 @@ Cada tag `vX.Y.Z` publica las imágenes en GHCR y crea la release con la secció
 
 El bot escribe cada hablante a disco mientras graba, así la memoria no crece con la duración de la reunión. Cuando el canal se vacía, cierra los wav y escribe `reunion-<unix>.json`.
 
-Al entrar, el bot avisa en el chat del canal de voz que está grabando. Para eso necesita el permiso de enviar mensajes en ese canal. Si no lo tiene, sigue grabando y deja una advertencia en el log.
-
 En la máquina, con opus disponible para el linker:
 
 ```bash
