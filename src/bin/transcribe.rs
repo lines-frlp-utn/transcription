@@ -16,6 +16,7 @@ use tracing::{error, info, warn};
 use transcription::config::{self, ConfigError, Process, Source};
 use transcription::discord::{self, MESSAGE_LIMIT};
 use transcription::manifest::{self, Manifest, Outcome};
+use transcription::minuta;
 use transcription::retention;
 use transcription::retry;
 use transcription::transcript::{self, Line, TRAMO_MAXIMO};
@@ -394,9 +395,9 @@ fn publish_meeting(discord: &Discord, dirs: &Dirs, manifest_path: &Path) -> Resu
         return Ok(());
     }
     let channel = discord.channel_label()?;
-    let attachment = Path::new(&name).with_extension("txt");
-    let attachment = attachment.to_str().unwrap_or("reunion.txt");
-    let ids = discord.post_snapshot(&text, attachment, &name)?;
+    let started = retention::classify(&name).map_or_else(unix_secs, |file| file.started);
+    let attachment = minuta::file_name(started);
+    let ids = discord.post_file(&attachment, &minuta::render(started, &lines), &name)?;
     dirs.mark(&name, &Outcome::Published(ids.clone()))?;
     info!(reunion = %name, canal = %channel, caracteres = text.chars().count(), mensajes = ids.len(), "publicado");
     Ok(())
@@ -905,32 +906,28 @@ impl Discord {
         Ok(ids)
     }
 
-    fn post_snapshot(&self, text: &str, filename: &str, key: &str) -> Result<Vec<String>, Fail> {
-        if text.chars().count() <= MESSAGE_LIMIT {
-            return self.post_text(text, key);
-        }
+    fn post_file(&self, filename: &str, body: &str, key: &str) -> Result<Vec<String>, Fail> {
         let url = self.messages_url();
         let payload = json!({
-            "content": "Transcripción de la reunión",
             "nonce": discord::nonce(key, 0),
             "enforce_nonce": true,
             "attachments": [{ "id": 0, "filename": filename }],
         })
         .to_string();
-        let body = self.call(|client| {
+        let response = self.call(|client| {
             let json_part = reqwest::blocking::multipart::Part::text(payload.clone())
                 .mime_str("application/json")
                 .map_err(|err| Fail::Message(err.to_string()))?;
-            let file_part = reqwest::blocking::multipart::Part::text(text.to_string())
+            let file_part = reqwest::blocking::multipart::Part::text(body.to_string())
                 .file_name(filename.to_string())
-                .mime_str("text/plain; charset=utf-8")
+                .mime_str("text/markdown; charset=utf-8")
                 .map_err(|err| Fail::Message(err.to_string()))?;
             let form = reqwest::blocking::multipart::Form::new()
                 .part("payload_json", json_part)
                 .part("files[0]", file_part);
             Ok(client.post(&url).multipart(form))
         })?;
-        Ok(vec![message_id(&body)])
+        Ok(vec![message_id(&response)])
     }
 }
 

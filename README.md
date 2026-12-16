@@ -1,6 +1,6 @@
 # transcription
 
-Graba el canal de voz General de Discord, transcribe la reunión en español y publica el texto en un canal.
+Graba el canal de voz General de Discord, transcribe la reunión en español y publica la minuta en un canal, como archivo `.md` con la fecha en el nombre.
 
 ## Sistema
 
@@ -49,8 +49,6 @@ Cada tag `vX.Y.Z` publica las imágenes en GHCR y crea la release con la secció
 
 El bot escribe cada hablante a disco mientras graba, así la memoria no crece con la duración de la reunión. Cuando el canal se vacía, cierra los wav y escribe `reunion-<unix>.json`.
 
-Al entrar, el bot avisa en el chat del canal de voz que está grabando. Para eso necesita el permiso de enviar mensajes en ese canal. Si no lo tiene, sigue grabando y deja una advertencia en el log.
-
 En la máquina, con opus disponible para el linker:
 
 ```bash
@@ -72,7 +70,7 @@ Sin CUDA, el mismo comando con `--features transcribe` corre en CPU. La imagen d
 
 Los modelos se bajan de una revisión fija de Hugging Face y se verifica su sha256 antes de usarlos.
 
-`watch` publica cada manifiesto nuevo una sola vez. Si Discord responde 429, espera lo que pide. Si falla la red o Discord da un 5xx, reintenta con backoff. Un 401 detiene `watch`, porque el token no sirve. Cualquier otra falla, 403 incluido, se reintenta hasta cinco veces con espera creciente. Después queda marcada como fallida y se avisa en el canal. Cada mensaje lleva un nonce, así un reintento no la publica dos veces.
+`watch` publica cada manifiesto nuevo una sola vez. Si Discord responde 429, espera lo que pide. Si falla la red o Discord da un 5xx, reintenta con backoff. Un 401 detiene `watch`, porque el token no sirve. Cualquier otra falla, 403 incluido, se reintenta hasta cinco veces con espera creciente. Después queda marcada como fallida y se avisa en el canal. La minuta es un adjunto `minuta-AAAA-MM-DD-HHMM.md`, con la hora de Argentina en que empezó la reunión. Cada mensaje lleva un nonce, así un reintento no la publica dos veces.
 
 ## GPU compartida con el chat
 

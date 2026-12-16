@@ -43,6 +43,7 @@ COPY src ./src
 RUN cargo build --release --locked --bin transcribe --no-default-features --features cuda
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 libssl3 \

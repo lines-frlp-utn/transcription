@@ -97,10 +97,14 @@ pub fn merge_turns(lines: Vec<Line>) -> Vec<Line> {
     merged
 }
 
-pub fn render_transcript(lines: &[Line]) -> String {
+pub fn turns(lines: &[Line]) -> Vec<Line> {
     let mut ordered = lines.to_vec();
     ordered.sort_by_key(|line| line.at_ms);
     merge_turns(ordered)
+}
+
+pub fn render_transcript(lines: &[Line]) -> String {
+    turns(lines)
         .iter()
         .map(|line| format!("{}: {}", line.speaker, line.text))
         .collect::<Vec<_>>()
