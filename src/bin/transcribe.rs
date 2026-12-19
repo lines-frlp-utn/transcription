@@ -750,7 +750,11 @@ fn sha256_of(path: &Path) -> Result<String, Fail> {
         bytes: 0,
     };
     io::copy(&mut File::open(path)?, &mut sink)?;
-    Ok(format!("{:x}", sink.hasher.finalize()))
+    Ok(hex_digest(&sink.hasher.finalize()))
+}
+
+fn hex_digest(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 struct Hashing<W> {
@@ -797,7 +801,7 @@ fn download(model: &Model, dest: &Path) -> Result<(), Fail> {
     };
     io::copy(&mut response, &mut sink)?;
     sink.inner.sync_all()?;
-    let digest = format!("{:x}", sink.hasher.finalize());
+    let digest = hex_digest(&sink.hasher.finalize());
     if sink.bytes != model.size || digest != model.sha256 {
         let _ = fs::remove_file(&tmp);
         return Err(Fail::Message(format!(
@@ -1056,7 +1060,7 @@ mod tests {
         sink.write_all(b"abc").unwrap();
         assert_eq!(sink.bytes, 3);
         assert_eq!(
-            format!("{:x}", sink.hasher.finalize()),
+            hex_digest(&sink.hasher.finalize()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
