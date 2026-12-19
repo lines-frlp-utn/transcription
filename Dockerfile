@@ -24,7 +24,7 @@ RUN cargo build --release --locked --bin transcription-bot
 FROM toolchain AS build-transcribe
 RUN cargo build --release --locked --bin transcribe --no-default-features --features transcribe
 
-FROM nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:520292dbb4f755fd360766059e62956e9379485d9e073bbd2f6e3c20c270ed66 AS build-transcribe-cuda
+FROM nvidia/cuda:13.5.1-devel-ubuntu24.04@sha256:eb219cfc50a7073426a21de46fdd8756394ca71ed115b6a33963536ceb199971 AS build-transcribe-cuda
 ARG CUDAARCHS=86
 ENV CUDAARCHS=${CUDAARCHS} \
     RUSTUP_HOME=/usr/local/rustup \
@@ -69,7 +69,7 @@ COPY --from=build-bot /src/target/release/transcription-bot /usr/local/bin/trans
 ENV LD_LIBRARY_PATH=/usr/local/lib
 ENTRYPOINT ["/usr/local/bin/transcription-bot"]
 
-FROM nvidia/cuda:12.8.1-runtime-ubuntu24.04@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867 AS transcribe-cuda
+FROM nvidia/cuda:13.5.1-runtime-ubuntu24.04@sha256:3cc4d3a61405857af7a8454514808b8b7b54ff5382a0aeab99eeabe1b2512b5e AS transcribe-cuda
 RUN find /etc/apt -type f \( -name '*.sources' -o -name 'sources.list' \) -exec sed -i 's|http://|https://|g' {} + \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libgomp1 \
